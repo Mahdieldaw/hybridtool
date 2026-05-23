@@ -1,194 +1,190 @@
-# clustering — file digest (embedding and similarity service)
+# clustering - file digest
 
----
+This digest covers the source files in `src/clustering`. Test files and generated dump-style digest files are intentionally excluded.
+
+## Role In The System
+
+`clustering` is the service-worker side of semantic embedding and similarity work. It requests embeddings from the Chrome offscreen document, decodes normalized vectors, exposes cosine similarity helpers, and provides a small pure corpus-search utility over paragraph embeddings.
+
+The module is not an HTTP service. It runs inside the Chrome extension service worker and communicates with the offscreen embedding worker through `chrome.runtime.sendMessage`.
+
+## Data Flow
+
+```text
+Shadow statements / paragraphs / free text
+  -> ensure Chrome offscreen document exists
+  -> send GENERATE_EMBEDDINGS message to offscreen worker
+  -> receive binary IndexedDB key or JSON embedding arrays
+  -> decode rows, validate dimensions/counts
+  -> L2-normalize each returned vector
+  -> return maps keyed by paragraph id, statement id, or input index
+  -> cosineSimilarity/searchCorpus consume normalized vectors downstream
+```
 
 ## config.ts
 
-Configuration container for embedding model parameters.
+Thin compatibility wrapper around shared embedding configuration.
 
-**`EmbeddingConfig` interface:**
+Exports from `shared/embedding-models`:
 
-- `embeddingDimensions` — vector dimensionality (default 768)
-- `modelId` — model identifier for inference backend (default 'bge-base-en-v1.5')
+- `EmbeddingConfig`
+- `EmbeddingModelEntry`
+- `DEFAULT_CONFIG`
+- `EMBEDDING_MODELS`
+- `getConfigForModel`
 
-**`DEFAULT_CONFIG`** provides baseline production settings.
-
----
+This means model IDs, embedding dimensions, and available embedding-model metadata are owned in `shared/`, not locally in `src/clustering`.
 
 ## distance.ts
 
-Similarity computation utilities for normalized vectors.
+Similarity utilities for already-normalized vectors.
 
-**`cosineSimilarity(a, b)`**
+Exports:
 
-Dot product of two Float32Array vectors. Assumes pre-normalized embeddings (L2 norm = 1).
+- `cosineSimilarity(a, b)`
+- `getCosineSimilarityDimensionMismatchCount()`
+- `resetCosineSimilarityDimensionMismatchCount()`
 
-Cost: O(min(a.length, b.length)) per pair.
+`cosineSimilarity` computes a dot product over the shorter vector length. If the vector lengths differ, it increments a module-level mismatch counter and logs a warning with both lengths and the cumulative count. The function does not throw on mismatches.
 
----
+Operational invariant: callers should pass L2-normalized vectors if they want true cosine similarity. The function itself only computes the dot product.
+
+## corpus-search.ts
+
+Pure ranking helper for query-to-paragraph search.
+
+Export:
+
+- `searchCorpus(queryEmbedding, paragraphEmbeddings, paragraphMeta, maxResults = 50)`
+
+Inputs:
+
+- A query embedding.
+- A `Map<string, Float32Array>` of paragraph embeddings.
+- Paragraph metadata containing `id`, `modelIndex`, and `paragraphIndex`.
+
+Behavior:
+
+- Skips paragraph metadata entries with no matching embedding.
+- Computes raw cosine similarity through `cosineSimilarity`.
+- Adds display-safe `normalizedSim = clamp((similarity + 1) / 2, 0, 1)`.
+- Sorts descending by raw similarity.
+- Returns at most `maxResults`.
+
+Note: this file is a library file but is not currently re-exported from `src/clustering/index.ts`.
 
 ## embeddings.ts
 
-Main embedding generation service communicating with Chrome offscreen worker for model inference.
+Main embedding client for the service worker.
 
-### Configuration & Status
+Imports:
 
-**`getEmbeddingStatus()`**
+- `ShadowParagraph` and `ShadowStatement` for paragraph/statement embedding entry points.
+- `EmbeddingConfig` and `DEFAULT_CONFIG` from `config.ts`.
+- `stripInlineMarkdown` from `shared/text-prep`.
+- `logInfraError` for cleanup close failures.
 
-Queries offscreen worker for service readiness, backend type ('webgpu' | 'wasm'), and loaded model ID.
+Re-exports:
 
-Returns `{ ready, backend, modelId }`.
+- `stripInlineMarkdown`
+- `structuredTruncate`
 
-### Paragraph Embeddings
+### Types
 
-**`generateEmbeddings(paragraphs, shadowStatements, config?)`**
+- `EmbeddingResult`: paragraph embedding map, dimensions, and worker-reported elapsed time.
+- `StatementEmbeddingResult`: statement embedding map, dimensions, statement count, and local elapsed time.
+- `TextEmbeddingResult`: free-text embedding map keyed by input index string.
 
-Main entry point for embedding corpus paragraphs.
+### Offscreen Setup
 
-- Builds paragraph text by joining constituent statement texts (original, unclipped)
-- Communicates with offscreen document via `chrome.runtime.sendMessage`
-- Decodes binary or JSON embedding arrays from response
-- Normalizes embeddings after pooling (L2 norm per vector)
-- Returns `EmbeddingResult`:
-  - `embeddings` — Map<paragraphId, Float32Array>
-  - `dimensions` — embedding vector size
-  - `timeMs` — wall-clock generation time
+`ensureOffscreen()` is internal. It verifies that `chrome.offscreen` is available, checks existing offscreen contexts, and creates `offscreen.html` with `chrome.offscreen.Reason.WORKERS` if needed.
 
-**Text Truncation for Query Relevance:**
+All public embedding/status calls run this check first.
 
-**`structuredTruncate(text, maxChars)`**
+### Decoding And Storage
 
-Intelligently truncates long text while preserving high-signal content:
+The offscreen worker can return either:
 
-1. **Structural extraction** — identify bullets, numbered lists, headers, directives
-   - Cap structural content at 60% of budget
-2. **Head/tail split** — remaining 40% split 50/50 between opening (framing) and closing (instructions)
-3. **Merge overlaps** — deduplicate ranges, reassemble in document order
-4. **Final trim** — if assembled length exceeds budget, hard-cut at boundary
+- `embeddingsKey`: a key into IndexedDB database `htos-embeddings`, object store `buffers`.
+- `embeddings`: JSON-serializable `number[][]` fallback.
 
-Returns truncated text preserving local coherence.
+Internal helpers:
 
-**Markdown Stripping:**
+- `openEmbeddingsDb()` opens/creates `htos-embeddings` version 1 and times out after 8 seconds.
+- `getEmbeddingsBuffer(key)` reads a stored ArrayBuffer from `buffers`.
+- `cleanupPendingEmbeddingsBuffers()` deletes every pending binary buffer key recorded during decoding.
+- `decodeEmbeddingsResultAsync(result, ids, expectedDims, label)` validates response dimensions, validates binary count when provided, guards malformed buffer length, copies each row to `expectedDims`, and normalizes every row.
 
-**`stripInlineMarkdown(text)`**
+`pendingEmbeddingsKeys` is a module-level set. Binary keys are added when decoded and cleared after successful cleanup.
 
-Removes inline markdown formatting (code backticks, bold, italics) while preserving semantic content. Handles edge cases: word boundaries, nested markers, empty emphasis.
+### Normalization
 
-### Statement-Level Embeddings
+`normalizeEmbedding(vec)` is internal and mutates the vector in place. Zero vectors are left unchanged.
 
-**`generateStatementEmbeddings(statements, config?)`**
+### Public Embedding Functions
 
-Embed individual statements for statement→paragraph pooling pipeline.
+`generateEmbeddings(paragraphs, shadowStatements, config = DEFAULT_CONFIG)`
 
-- Strips inline markdown from statement text before encoding
-- Returns `StatementEmbeddingResult`:
-  - `embeddings` — Map<statementId, Float32Array>
-  - `dimensions` — vector size
-  - `statementCount` — number of statements
-  - `timeMs` — generation time
+- Builds paragraph texts by joining the original `ShadowStatement.text` for each paragraph's `statementIds`.
+- Does not use `_fullParagraph`; this keeps embedding text tied to the unclipped statement source.
+- Sends `GENERATE_EMBEDDINGS` with `binary: true`.
+- Sets `yieldBetweenBatches` when there are more than 64 texts.
+- Returns a `Map<paragraphId, Float32Array>`.
 
-### Text Embeddings
+`generateStatementEmbeddings(statements, config = DEFAULT_CONFIG)`
 
-**`generateTextEmbeddings(texts, config?)`**
+- Embeds individual statements.
+- Strips inline markdown from `statement.text` before sending to the offscreen worker.
+- Returns a `Map<statementId, Float32Array>`.
+- Measures elapsed time locally with `performance.now()`.
 
-Generic embedding for arbitrary text strings (e.g., query strings, user input).
+`generateTextEmbeddings(texts, config = DEFAULT_CONFIG)`
 
-- Maps input text array to numeric IDs (0-indexed)
-- Returns `TextEmbeddingResult`:
-  - `embeddings` — Map<indexString, Float32Array>
+- Embeds arbitrary text strings.
+- Uses stringified input indexes (`"0"`, `"1"`, ...) as result keys.
+- Returns only the embedding map.
 
-### IndexedDB Caching
+`getEmbeddingStatus()`
 
-**`openEmbeddingsDb()`**
+- Sends `EMBEDDING_STATUS` to the offscreen worker.
+- Returns `{ ready, backend, modelId }`, where backend is `webgpu`, `wasm`, or `null`.
 
-Opens or creates 'htos-embeddings' IndexedDB database with 'buffers' object store for persisting large embedding buffers.
+### Failure Behavior
 
-Timeout: 8 seconds.
+Embedding calls reject when:
 
-**`getEmbeddingsBuffer(key)`**
-
-Retrieves ArrayBuffer from IndexedDB for a given key (used when embeddings are stored in binary format to reduce response payload).
-
-**`cleanupPendingEmbeddingsBuffers()`**
-
-Deletes all IndexedDB keys from the pending set (called to reclaim storage after processing embeddings).
-
-### Decoding & Normalization
-
-**`decodeEmbeddingsResultAsync(result, ids, expectedDims, label)`**
-
-Rehydrates embeddings from either:
-
-1. **Binary path** — ArrayBuffer from IndexedDB (via embeddingsKey):
-   - Validates count matches ids.length
-   - Checks buffer size sufficient for count × dimensions
-   - Extracts and normalizes each row
-2. **JSON path** — result.embeddings array (fallback):
-   - Validates each entry exists and has sufficient dimensions
-   - Truncates to expectedDims
-   - Normalizes per-row
-
-Returns Map<id, Float32Array> with all vectors L2-normalized.
-
-**`normalizeEmbedding(vec)`**
-
-L2 normalization in-place. Divides all elements by Euclidean norm.
-
-### Offscreen Document Management
-
-**`ensureOffscreen()`**
-
-Creates Chrome offscreen document if not present. Reasons: 'WORKERS' (embedding inference).
-
----
+- Chrome reports `runtime.lastError`.
+- The offscreen worker returns `success: false`.
+- Returned dimensions are lower than requested.
+- Binary count, buffer length, or JSON rows do not match the requested IDs.
+- IndexedDB open/get operations fail or time out.
 
 ## index.ts
 
-Public API surface exporting configuration, similarity, and embedding functions.
+Public barrel for most of the clustering module.
 
-**Exports:**
+Exports:
 
-- **Config**: `EmbeddingConfig`, `DEFAULT_CONFIG`
-- **Similarity**: `cosineSimilarity`
-- **Embeddings**: `generateEmbeddings`, `generateStatementEmbeddings`, `generateTextEmbeddings`
-- **Status**: `getEmbeddingStatus`, `cleanupPendingEmbeddingsBuffers`
-- **Text Processing**: `stripInlineMarkdown`, `structuredTruncate`
+- Config: `EmbeddingConfig`, `EmbeddingModelEntry`, `DEFAULT_CONFIG`, `EMBEDDING_MODELS`, `getConfigForModel`
+- Similarity: `cosineSimilarity`, mismatch count getter/resetter
+- Embeddings: `generateEmbeddings`, `generateStatementEmbeddings`, `generateTextEmbeddings`
+- Status/cleanup: `getEmbeddingStatus`, `cleanupPendingEmbeddingsBuffers`
+- Text prep passthroughs: `stripInlineMarkdown`, `structuredTruncate`
 
----
+`searchCorpus` is not part of this barrel at the time of this digest.
 
-## Summary of Architecture
+## Integration Notes
 
-**Clustering Module Flow:**
+- Upstream content comes from `shadow` paragraph and statement outputs.
+- Embedding model config lives in `shared/embedding-models`, which is imported by both service worker and UI-adjacent code.
+- The actual model execution happens in `src/offscreen/offscreen-entry.js`, outside the service worker context.
+- Downstream geometry and corpus-search consumers expect normalized vectors.
+- Binary embedding buffers are an implementation detail that must be cleaned up after decoding to avoid IndexedDB buildup.
 
-```
-Input (paragraphs, statements, or text)
-         ↓
-[Text Truncation] — structuredTruncate() for long inputs (query path)
-         ↓
-[Markdown Stripping] — stripInlineMarkdown() for statement text
-         ↓
-[Offscreen Communication] — chrome.runtime.sendMessage to embedding worker
-         ↓
-[Binary/JSON Decoding] — decodeEmbeddingsResultAsync() rehydrates from IndexedDB or JSON
-         ↓
-[Normalization] — L2 norm applied per vector
-         ↓
-[Similarity Computation] — cosineSimilarity() dot product on normalized pairs
-         ↓
-[Caching] — Optional IndexedDB cleanup via cleanupPendingEmbeddingsBuffers()
-```
+## Load-Bearing Invariants
 
-**Design Principles:**
-
-- **Chrome extension integration**: Offscreen document isolates embedding inference from content script blocking
-- **Binary efficiency**: Large embeddings persisted in IndexedDB as ArrayBuffer to reduce JSON payload
-- **Deterministic normalization**: All embeddings L2-normalized to ensure cosine similarity consistency
-- **Smart text processing**: Structured truncation preserves signal (headers, bullets, directives) while staying within token budget
-- **Batch inference**: Yields between batches for large embedding sets (>64 items) to avoid blocking
-- **Fallback robustness**: JSON decoding as fallback if binary key unavailable
-
-**Integration Points:**
-
-- Downstream: `geometry/` layer consumes paragraph embeddings → `knn.ts` builds pairwise field
-- Downstream: statement embeddings flow to `geometry/queryRelevance.ts` for relevance scoring
-- Upstream: Called from `StepExecutor.js` during deterministic pipeline execution (embeddings phase)
+- Keep paragraph embedding IDs aligned with `paragraphs.map((p) => p.id)`.
+- Keep statement embedding IDs aligned with `statements.map((s) => s.id)`.
+- Do not silently accept lower-dimensional vectors.
+- Normalize every decoded row regardless of whether it arrived through binary storage or JSON.
+- Treat dimension mismatch warnings in `cosineSimilarity` as a signal that an upstream embedding/config boundary may have drifted.

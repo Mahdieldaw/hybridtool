@@ -1,548 +1,339 @@
-# geometry — file digest (current consolidated architecture)
+# `src/geometry` directory guide
 
----
+This directory is the geometry layer for the extension's analysis pipeline. It turns paragraph embeddings into a structural view of the corpus, then uses that structure to annotate statements with basin, region, and query-relevance information.
 
-## Architecture Overview
+The directory is easiest to understand as one public pipeline plus a set of supporting files:
 
-**Consolidation (Apr 2026):** The geometry module has been refactored from 7+ individual files into a **4-phase orchestrator pattern**:
+- `measure.ts` builds the geometric substrate from paragraph embeddings.
+- `interpret.ts` turns that substrate into regions, basin structure, and periphery signals.
+- `annotate.ts` writes geometry back onto statements and computes query relevance.
+- `engine.ts` is the top-level orchestrator that runs those phases in order.
+- `index.ts` is the public export surface for the rest of the codebase.
 
-```
-measure.ts          interpret.ts         annotate.ts          engine.ts
-(substrate)      → (regions, gates)   → (statements)    →    (orchestrator)
-   ├─ pairwise field     ├─ gate logic       ├─ enrichment
-   ├─ mutual rank        ├─ basin inversion  ├─ query relevance
-   ├─ node stats         ├─ structural profiles
-   └─ health             ├─ region build (gap only)
-                         └─ periphery
-```
+## File-by-file
 
-**File Organization:**
+### `index.ts`
 
-- `index.ts` — public API (type + function exports)
-- `types.ts` — all type definitions
-- `layout.ts` — UMAP 2D projection (visualization, no logic deps)
-- `algorithms/` — topographic basin detection (3 variants)
-- `measure.ts` — **Phase 1:** substrate construction (inlines former knn, threshold, mutualRank, nodes, substrate)
-- `interpret.ts` — **Phase 2:** interpretation & regionalization (inlines former gating, regions, profiles, periphery)
-- `annotate.ts` — **Phase 3:** statement enrichment + query relevance (inlines former enrichment, queryRelevance)
-- `engine.ts` — **Phase 4:** orchestration (measure → interpret → annotate → query)
+This is the module boundary for `src/geometry`.
 
-**Invariant:** Each phase reads only from previous phase's output. No backward references. Strict epistemic boundary (L1-only).
+It re-exports:
 
----
+- core types from `types.ts`
+- substrate-building functions from `measure.ts`
+- interpretation functions from `interpret.ts`
+- annotation and query-relevance functions from `annotate.ts`
+- the full pipeline entry point from `engine.ts`
 
-## types.ts
+If another part of the app imports from `src/geometry`, this is the file it should usually target.
 
-All type definitions for the geometry module. Central schema for substrate, regions, graphs, and interpretation results.
+### `types.ts`
 
-**Substrate Types:**
+This is the schema file for the whole geometry subsystem.
 
-- `GeometricSubstrate` — complete measured substrate (nodes, pairwiseField, mutualRankGraph, layout2d, health, meta)
-- `DegenerateSubstrate` — degenerate case (empty graphs, all isolated); type guard: `isDegenerate()`
-- `SubstrateHealth` — health metrics: isolationRatio, edgeCount, density, discriminationRange, nodeCount
+It defines the main shapes used across the directory and acts as the contract boundary between geometry and the rest of the pipeline.
 
-**Node & Graph Types:**
+The types are grouped into a few distinct layers:
 
-- `NodeLocalStats` — per-paragraph metrics: paragraphId, modelIndex, stance, statementIds, isolationScore, mutualRankDegree, basinId, neighborhood
-- `PairwiseField` — N×N similarity matrix and per-node ranking: matrix (Map), perNode (sorted neighbors), stats, nodeCount
-- `PairwiseFieldStats` — full percentile distribution: p10, p25, p50, p75, p80, p90, p95, mean, stddev, discriminationRange, plus pre-computed histogram (sqrt(n) bins, algorithm-independent): histogram[], binCount, binMin, binMax, binWidth
-- `MutualRankGraph` — symmetric threshold-based edges: edges (canonical), adjacency (bidirectional), nodeStats, thresholdStats
-- `MutualRankEdge` — undirected edge: source, target, similarity (canonical: source < target)
+- `GeometricSubstrate` and `DegenerateSubstrate`
+- pairwise similarity and mutual-rank graph types
+- `MeasuredRegion`
+- gate and periphery result types
+- `SubstrateInterpretation`
+- per-node structural and basin profiles
 
-**Region Types:**
+More specifically:
 
-- `MeasuredRegion` — constructed region: id, kind (basin|gap), nodeIds, statementIds, sourceId, modelIndices, nodeCount, modelDiversity, internalDensity, isolation, nearestCarrierSimilarity, avgInternalSimilarity
-- `RegionizationMeta` — region aggregates: regionCount, kindCounts (basin/gap), coveredNodes, totalNodes
+- `ExtendedSimilarityStats` and `PairwiseFieldStats` describe the similarity distribution that the rest of the module reasons over.
+- `PairwiseField` holds both the dense pairwise similarity matrix and the sorted per-node neighbor lists.
+- `MutualRankGraph`, `MutualRankEdge`, and related threshold/node stat types describe the thresholded recognition graph derived from the field.
+- `NodeLocalStats` is the measured node-level summary attached to each paragraph.
+- `SubstrateHealth` is the pre-computed gate input used by `interpret.ts`.
+- `MeasuredRegion` is the flat region object that downstream code consumes.
+- `PeripheryResult`, `BasinNodeProfile`, and `NodeStructuralProfile` hold the higher-level interpretation layer outputs.
+- `SubstrateInterpretation` is the full interpreted result returned by `interpretSubstrate()`.
 
-**Interpretation Types:**
+Three details matter here:
 
-- `SubstrateInterpretation` — full interpretation result: gate, regions, regionMeta, corpusMode, peripheralNodeIds, peripheralRatio, largestBasinRatio, basinByNodeId, nodeAnnotations, structuralProfiles, basinNodeProfiles, basinInversion
-- `PipelineGateResult` — verdict: 'proceed' | 'skip_geometry' | 'insufficient_structure', confidence, evidence, measurements
-- `PeripheryResult` — periphery classification: corpusMode (dominant-core|parallel-cores|no-geometry), peripheralNodeIds, peripheralRatio, largestBasinRatio, basinByNodeId
+- `recognitionMass` is the current per-node connectivity signal. Older docs may still refer to `isolationScore`; that is no longer the field name used on nodes.
+- regions and basins are modeled as separate lenses. `regions` come from gap regionalization, while basin membership is tracked separately in interpretation results.
+- `nodeAnnotations` is the current mechanism for attaching basin and region IDs back to nodes without mutating the substrate shape in place.
 
-**Annotation Types:**
+### `measure.ts`
 
-- `BasinNodeProfile` — raw inter/intra basin measurements per-node
-- `NodeStructuralProfile` — structural evaluation of node placement
-- `EnrichmentResult` — statement enrichment: enrichedCount, unenrichedCount, failures (array of {statementId, reason})
-- `QueryRelevanceStatementScore` — per-statement score: querySimilarity [-1,1], querySimilarityNormalized [0,1], embeddingSource (statement|paragraph|none), paragraphSimRaw
-- `QueryRelevanceResult` — query scores: Map<stmtId, QueryRelevanceStatementScore>
+This file builds the base geometry substrate from paragraph embeddings.
 
-**INVERSION TEST:** Pure type definitions; no logic.
+The easiest way to read it is as four layers plus degenerate handling:
 
----
+1. utilities for quantization and summary statistics
+2. pairwise field construction
+3. mutual-recognition graph construction
+4. node and health derivation
+5. degenerate substrate fallback
 
-## algorithms/ — submodule
+Its responsibilities are:
 
-Topographic basin detection via three algorithmic approaches. All operate on pairwise similarity distributions; all return compatible `BasinInversionResult` for drop-in use.
+- computing the full pairwise similarity field
+- quantizing similarities for deterministic thresholds
+- building the mutual-recognition graph
+- deriving per-node stats like `recognitionMass` and `mutualRankDegree`
+- deriving health metrics used by downstream gate logic
+- computing optional 2D UMAP layout data
+- returning a degenerate substrate when geometry cannot be meaningfully built
 
-### basin-inversion.ts
+Important exports:
 
-Peak-finding via kernel density estimation (KDE) and multi-bandwidth valley stability.
+- `measureSubstrate()` is the main entry point
+- `buildGeometricSubstrate` is a backward-compat alias
+- `buildMutualRankGraph()`, `computeNodeStats()`, and `computeExtendedStatsFromArray()` are reusable helpers
 
-**`computeBasinInversion(substrate: MeasuredSubstrate): BasinInversionResult`**
+Internal breakdown:
 
-**Pipeline:**
+- `quantize()` enforces the fixed six-decimal rounding policy used throughout the substrate.
+- `computeExtendedStatsFromArray()` computes the percentile and variance summary for similarity values.
+- `buildPairwiseField()` creates the symmetric pairwise similarity matrix, the per-node sorted neighbor ranking, and the histogram/discrimination stats.
+- `buildMutualRankGraph()` computes a per-node `mean + stddev` threshold, keeps only mutual above-threshold recognition edges, and builds adjacency plus threshold diagnostics.
+- `computeNodeStats()` translates graph connectivity back onto paragraphs as `NodeLocalStats`, including `recognitionMass` percentile ranking.
+- `deriveHealth()` condenses the substrate into the small health summary that gating later reads.
+- `buildDegenerateSubstrate()` returns a structurally valid empty-ish substrate for failure or too-thin-input cases.
+- `measureSubstrate()` sequences everything and adds `layout2d` as a side computation.
 
-1. Read similarity stats from substrate `PairwiseField` matrix
-2. KDE sweep — evaluate kernel density at grid of bandwidths
-3. Peak discovery — local maxima in density curve
-4. Valley finding — inter-peak troughs; select stable across bandwidths
-5. Basin assignment — union-find on valley-linked pairs
-6. Trench depth — max inter-basin similarity
-7. Bridge pairs — cross-basin edges near valley floor
+Current degenerate reasons are:
 
-**Output:**
+- `embedding_failure`
+- `insufficient_paragraphs`
+- `all_embeddings_identical`
 
-- `status` — 'ok' | 'no_basin_structure' | 'insufficient_data'
-- `basinCount, largestBasinRatio, basins[]` — topology
-- `T_low, T_high, T_v` — thresholds (μ±σ, valley floor)
-- `mu, sigma, p10, p90, discriminationRange` — similarity distribution
-- `histogram, peaks, bridgePairs` — density diagnostics
+This is the file that answers: "given paragraphs and embeddings, what does the graph of local recognition look like?"
 
-**Key:** Multiple bandwidth estimates; valleys selected for stability (curvature + prominence + depth).
+### `interpret.ts`
 
-**INVERSION TEST:** L1. Pure math on similarity distributions; no embeddings re-accessed.
+This file turns a measured substrate into a structural reading of the corpus.
 
-### basin-inversion-bayesian.ts
+This is the most interpretation-heavy file in the directory. It does not touch raw embeddings directly except where it needs them for gap regionalization or centroid-style region comparison; most of its work is about turning the measured substrate into stable higher-level structures.
 
-Bayesian per-node change-point detection with Jaccard-gated mutual inclusion.
+Its responsibilities are:
 
-**`computeBasinInversion(substrate: MeasuredSubstrate): BasinInversionResult`**
+- gate evaluation to decide whether geometry is strong enough to use
+- running basin inversion
+- running gap regionalization when embeddings are available
+- constructing `MeasuredRegion[]`
+- computing corpus mode and periphery
+- producing node-to-region and node-to-basin annotations
+- building structural profiles used by downstream UI and analysis
 
-**Pipeline:**
+Important current behavior:
 
-1. Per-node profile — sort each node's similarities (descending)
-2. Change-point detection — for each k, compute log-marginal-likelihood of two-segment model (in-group vs out-group)
-3. Posterior inference — Bayes factor: does splitting beat null (single population)?
-4. In-group assignment — nodes ≥ MAP boundary join node's in-group
-5. Mutual inclusion — two nodes share basin iff each includes the other
-6. Jaccard-gated union-find — threshold derived via change-point on Jaccard distribution itself (recursive application)
-7. Basin extraction — union-find components
-8. **Histogram** — Read from pre-computed field stats (no re-computation; supports visualization)
+- basin detection is computed internally with `algorithms/basin-inversion-bayesian.ts`
+- region construction is gap-based, not basin-based
+- `identifyPeriphery()` treats basin structure as the authority for dominant-core vs parallel-core decisions
 
-**Key Insight:** Jaccard threshold prevents transitive false merging via bridge nodes. Same principled method (change-point) applied recursively to neighborhood overlap. Histogram pre-computed in substrate phase for algorithm-independent use.
+Internal breakdown:
 
-**Output:** Same `BasinInversionResult` interface as peak-finding. `meta.bayesian` includes detailed diagnostics: nodesWithBoundary, mutualInclusionPairs, jaccardGating, concentration, per-node profiles.
+- `evaluateGate()` reads only `substrate.health` plus the degenerate flag and decides whether geometry should proceed, be skipped, or be treated as insufficiently structured.
+- `buildTopologyIndex()` creates plain maps for basin membership, gap membership, node neighborhood, and node recognition values before typed regions are constructed.
+- `collectRegionIdentities()` converts gap regions into raw region identities containing node IDs, statement IDs, model indices, and source IDs.
+- `computePopulationMetrics()` computes the metrics later attached to each region, including density, average internal similarity, recognition mass, and nearest-carrier similarity.
+- `constructMeasuredRegions()` turns identity plus metrics into final `MeasuredRegion` objects.
+- `identifyPeriphery()` is the basin-authoritative periphery classifier. It decides dominant-core vs parallel-cores and marks peripheral nodes, optionally consulting singleton gap regions.
+- `buildBasinNodeProfiles()` computes per-node intra-basin vs inter-basin separation signals.
+- `buildStructuralProfiles()` adds normalized connectivity, gap strength, and basin separation information for each node.
+- `interpretSubstrate()` orchestrates all of the above and builds the final `SubstrateInterpretation`.
 
-**INVERSION TEST:** L1. Pure Bayesian math; no embeddings accessed post-pairwise, no label context.
+Important design choices in this file:
 
-### gap-regionalization.ts
+- basin topology and region topology are intentionally kept separate
+- regions are currently always sourced from gap regionalization
+- periphery is decided from basin structure, not from the region list
+- node annotations are derived maps rather than mutations on substrate nodes
 
-Dual-gap clustering: identify gaps above/below each node's peer ranking, then region via reciprocal-upper + vote assignment.
+This is the file that answers: "now that we have a graph, what shape does the corpus have?"
 
-**`computeGapRegionalization(nodes): GapRegionalizationResult`**
+### `annotate.ts`
 
-Input: `{id, embedding}[]`
+This file projects geometry back onto extracted statements.
 
-**Pipeline:**
+It does two related jobs:
 
-1. Pairwise matrix (cosine, sorted per node)
-2. Gap detection (dual-boundary) — find upper gap (top-down) and lower gap (bottom-up) where jump > μ+σ
-3. Classification — peers binned: upper (≥upper), middle (between), lower (≤lower)
-4. Reciprocal-upper edges — bidirectional "upper" classification
-5. Union-find core components — reciprocal pairs; size ≥ 2 become cores
-6. Vote assignment — singletons vote on core regions; ties stay singleton
-7. Region assembly — sort by size; compute internal similarity stats
+- `enrichStatementsWithGeometry()` attaches `geometricCoordinates` to each `ShadowStatement`
+- `computeQueryRelevance()` scores statements against a query embedding
 
-**Output:**
+`annotateStatements()` is the convenience wrapper when both are needed together.
 
-- `regions[]` — GapRegion (coreNodeIds, votedNodeIds, allNodeIds, size, stats)
-- `nodeProfiles{}` — per-node thresholds (upperBoundary, lowerBoundary, counts)
-- `meta` — nodeCount, reciprocalEdgeCount
+Internal breakdown:
 
-**INVERSION TEST:** L1. Pure math on embeddings and rankings; no label context.
+- statement enrichment works by mapping statement IDs to paragraph IDs, then paragraph IDs to substrate nodes
+- interpretation data is optional, but when present it supplies region and basin IDs
+- query relevance prefers statement embeddings and falls back to paragraph embeddings
+- `querySimilarity` is the raw cosine score; `querySimilarityNormalized` exists for display-oriented consumers
 
----
+More specifically:
 
-## measure.ts
+- `EnrichmentResult` is defined locally here because it is specific to the statement-enrichment operation.
+- `QueryRelevanceStatementScore` and `QueryRelevanceResult` are also owned here because they are statement-facing outputs rather than substrate types.
+- `enrichStatementsWithGeometry()` enriches in place and records failures such as `no_paragraph` or `no_node`.
+- table-cell statements get special handling: if their paragraph exists but no node is found, they still receive a minimal geometry object instead of being counted as a hard failure.
+- `computeQueryRelevance()` builds a `statementScores` map keyed by statement ID and keeps both raw cosine and normalized display form.
+- `annotateStatements()` exists to avoid repeating the statement-to-paragraph index build when both enrichment and relevance are needed in one call.
 
-**Phase 1: Substrate Construction** (inlines former knn, threshold, mutualRank, nodes, substrate logic)
+This is the file that answers: "how do we attach geometry to the statements the UI actually renders?"
 
-Builds the geometric substrate from paragraphs and embeddings via strict phase discipline.
+### `engine.ts`
 
-**`measureSubstrate(paragraphs, embeddings, embeddingBackend?, config?, basinInversionResult?): GeometricSubstrate | DegenerateSubstrate`**
+This is the thin orchestrator for the full geometry pipeline.
 
-**Pipeline (happy path):**
+`buildGeometryPipeline()` currently does four steps:
 
-1. **Validation** — paragraph count ≥ minParagraphs (default 3), embeddings exist
-2. **Pairwise field** — `buildPairwiseField(paragraphIds, embeddings)`
-   - N×N cosine similarities (quantized to 1e-6)
-   - Per-node neighbor ranking (sorted descending, lexicographic tie-break)
-   - Stats: min, p10, p25, p50, p75, p80, p90, p95, max, mean, stddev, discriminationRange
-   - **Histogram** — Pre-computed sqrt(n) bins over [min, max] for algorithm-independent density visualization (used by basin inversion variants)
-3. **Degenerate check** — if discriminationRange = 0 (identical embeddings), return degenerate
-4. **Mutual recognition graph** — `buildMutualRankGraph(pairwiseField)`
-   - Per-node threshold: μ + σ of that node's neighbors
-   - Mutual edges: both must exceed each other's threshold
-   - Canonical form: source < target (lexicographic)
-   - Adjacency (bidirectional) and threshold stats (per-node)
-5. **Node stats** — `computeNodeStats(paragraphs, mutualRankGraph)`
-   - Extract isolation: 0 (connected) to 1 (fully isolated)
-   - Neighborhood: [self, ...neighbors] sorted
-6. **Health** — `deriveHealth(field, graph, nodeCount)`
-   - isolationRatio, edgeCount, density, discriminationRange
-7. **Layout** — `computeUmapLayout(paragraphIds, embeddings)`
-   - 2D projection (visualization only, no logic deps)
-   - Normalized to [-1, 1]²
+1. measure the substrate
+2. interpret the substrate
+3. enrich statements with geometry
+4. optionally compute query relevance
 
-**Degenerate Handling:**
+It returns:
 
-`buildDegenerateSubstrate(paragraphs, reason, embeddingBackend, buildTimeMs): DegenerateSubstrate`
+- `substrate`
+- `interpretation`
+- `queryRelevance`
 
-Reasons: 'embedding_failure' | 'insufficient_paragraphs' | 'all_embeddings_identical'
+This file is intentionally small. Its main value is not complexity but call-site simplification and phase discipline.
 
-Returns valid (empty) substrate; all nodes isolated (isolationScore = 1), no edges.
+Its role is:
 
-**Helper Functions (Exported):**
+- accept the full cross-phase input bundle in one place
+- run the geometry phases in the right order
+- make query relevance clearly optional
+- ensure statement enrichment happens after interpretation, not before
 
-- `buildPairwiseField(paragraphIds, embeddings)` — N×N matrix + per-node ranking
-- `buildMutualRankGraph(pairwiseField)` — threshold-based edges
-- `computeNodeStats(paragraphs, mutualRankGraph, basinInversionResult?)` — per-node enrichment
-- `computeExtendedStatsFromArray(allSims)` — percentile distribution
-- `quantize(value)` — round to 1e-6
+Callers that need the whole geometry stack should usually use this file. Callers that need only one phase should import that phase directly.
 
-**Backward Compat:**
+### `layout.ts`
 
-`buildGeometricSubstrate` is an alias for `measureSubstrate`.
+This is the visualization helper.
 
-**INVERSION TEST:** L1. Pure math on embeddings, no label context.
+`computeUmapLayout()` projects paragraph embeddings into 2D coordinates using `umap-js`, normalizes them into `[-1, 1]`, and returns them as `Layout2DResult`.
 
----
+Internal breakdown:
 
-## interpret.ts
+- it gathers only paragraphs that actually have embeddings
+- it returns all-zero coordinates when there are fewer than two valid vectors
+- it uses a seeded UMAP instance for stable projection behavior
+- it normalizes the projected bounds into a common display range
+- it fills any missing paragraph IDs with `[0, 0]`
 
-**Phase 2: Substrate Interpretation** (inlines former gating, regions, profiles, periphery logic)
+This layout is a side computation, not a logic dependency. Geometry decisions do not depend on 2D placement.
 
-Converts measured substrate into structured interpretation: gates substrate adequacy, selects region source, constructs regions, detects corpus mode.
+### `queryRelevance.test.ts`
 
-**`interpretSubstrate(substrate, paragraphEmbeddings?): SubstrateInterpretation`**
+This is the local test coverage for query relevance scoring.
 
-**Phase Discipline (Collect-then-Construct invariant):**
+Right now it verifies that:
 
-Objects constructed once, fully. All population metrics derived before any `MeasuredRegion` is built. Basin and gap topologies kept separate (two lenses).
+- each statement gets a `querySimilarity`
+- aligned embeddings score highly
+- orthogonal embeddings score near zero
+- the old `simRaw` field is not part of the returned API
 
-**Pipeline:**
+This file is useful as a lightweight contract check for `annotate.ts`.
 
-1. **Gate evaluation** — `evaluateGate(substrate)`
-   - Check: degenerate? no edges? discrimination < 0.1? isolation > 0.7?
-   - Return: verdict (proceed | skip_geometry | insufficient_structure) + confidence + evidence + measurements
-2. **Compute basin internally** — parallel structural signal via computeBasinInversion
-3. **Topology index** — plain data: nodeToBasin, nodeToGap, nodeIsolation, nodeNeighborhood
-4. **Region identities** — structural only: collect gap members, union statement IDs, model indices (no metrics yet)
-5. **Population phase** — compute metrics for all regions:
-   - nodeCount, modelDiversity, modelDiversityRatio
-   - internalDensity (mutual rank edges within region / max possible)
-   - avgInternalSimilarity (edge-weighted)
-   - isolation (avg isolationScore of members)
-   - nearestCarrierSimilarity (centroid-to-centroid or edge-bridge)
-6. **Region construction** — each `MeasuredRegion` built fully in one shot from identity + metrics
-7. **Corpus mode + periphery** — `identifyPeriphery(basinInversion, topologyIndex)`
-   - Classify: 'dominant-core' (largest basin ≥ 50%) | 'parallel-cores' | 'no-geometry'
-   - Mark peripheral: non-core basin members + gap singletons
-8. **Structural Profiles** — compute `BasinNodeProfile` and `NodeStructuralProfile` for every node.
+### `digest.txt`
 
-**Output: `SubstrateInterpretation`**
+This appears to be a large scratch or reference artifact related to geometry work, not a runtime module. It is not part of the public geometry API and is not imported by the pipeline.
 
-- `gate` — PipelineGateResult (verdict, confidence, evidence, measurements)
-- `regions` — MeasuredRegion[] (sorted: gap first, then size descending)
-- `regionMeta` — RegionizationMeta (regionCount, kindCounts, coveredNodes, totalNodes)
-- `corpusMode` — 'dominant-core' | 'parallel-cores' | 'no-geometry'
-- `peripheralNodeIds` — Set<string>
-- `peripheralRatio` — fraction of nodes deemed peripheral
-- `largestBasinRatio` — size of largest basin / total nodes
-- `basinByNodeId` — Map<nodeId, basinId> (basin topology trace)
-- `nodeAnnotations` — mapped region and basin IDs
-- `structuralProfiles`, `basinNodeProfiles` — node geometric profile maps
-  **Helper Functions:**
+Treat it as supporting material unless a task explicitly needs it.
 
-- `evaluateGate(substrate)` — gate logic
-- `identifyPeriphery(basinInversion, regionsOrTopologyIndex?)` — periphery + corpus mode
+## `algorithms/`
 
-**Backward Compat:**
+This subdirectory contains the lower-level clustering and basin-detection routines used by the interpretation phase.
 
-`buildPreSemanticInterpretation(substrate, paragraphEmbeddings?, _queryRelevanceBoost?)` is an alias.
+### `algorithms/basin-inversion-bayesian.ts`
 
-**INVERSION TEST:** L1. No semantic context crosses this boundary; all logic on substrate structure + graphs.
+This is the basin algorithm currently used by `interpret.ts`.
 
----
+It works from the measured substrate rather than raw embeddings and uses:
 
-## annotate.ts
+- per-node change-point detection on sorted similarity profiles
+- mutual inclusion between node neighborhoods
+- Jaccard-gated union-find to avoid spurious transitive merges
 
-**Phase 3: Statement Annotation** (inlines former enrichment, queryRelevance logic)
+It returns the shared `BasinInversionResult` shape used elsewhere in the app.
 
-Attaches geometric position and query relevance data to shadow statements.
+The file itself breaks down into:
 
-**`enrichStatementsWithGeometry(statements, paragraphs, substrate, interpretation): EnrichmentResult`**
+- helper math and union-find utilities
+- `computeNodeProfile()` for per-node change-point detection
+- mutual-inclusion pair construction
+- Jaccard-threshold derivation from the overlap distribution
+- union-find basin extraction
+- status, threshold, bridge-pair, and diagnostic assembly
 
-Decorates each statement in-place with `geometricCoordinates`:
+If you are debugging current basin behavior, this is the first algorithm file to read.
 
-- `paragraphId` — owning paragraph
-- `regionId` — region (if in a region, else null)
-- `basinId` — topographic cluster membership
-- `isolationScore` — from substrate node
+### `algorithms/basin-inversion.ts`
 
-Returns: enrichedCount, unenrichedCount, failures (array of {statementId, reason}).
+This is an older or alternate basin-detection implementation based on global similarity distribution analysis and KDE valley finding.
 
-Reasons: 'no_paragraph' | 'no_node'
+Unlike the Bayesian version, it works from raw ID/vector inputs instead of a measured substrate. It still produces a compatible `BasinInversionResult`, which makes it useful as a reference implementation or fallback candidate, but it is not the current algorithm wired into `interpret.ts`.
 
-**`computeQueryRelevance(input): QueryRelevanceResult`**
+The file is centered on:
 
-Scores all statements against a query embedding using cosine similarity.
+- KDE sweeps over the pairwise similarity distribution
+- peak and valley detection across bandwidth ladders
+- selection of a stable valley threshold
+- basin assignment via union-find
+- diagnostic output about peaks, valleys, bandwidth windows, and bridge pairs
 
-Input:
+### `algorithms/gap-regionalization.ts`
 
-- `queryEmbedding` — Float32Array (normalized)
-- `statements` — ShadowStatement[]
-- `statementEmbeddings` — optional Map<stmtId, Float32Array>
-- `paragraphEmbeddings` — optional Map<parId, Float32Array>
-- `paragraphs` — ShadowParagraph[]
+This file computes gap-based regions directly from embeddings.
 
-Per-statement scoring:
+Its flow is:
 
-1. Retrieve statement embedding; fall back to paragraph; mark source
-2. Compute cosine similarity: `simRaw ∈ [-1, 1]` (**canonical for pipeline**)
-3. Normalize for UI: `simNormalized = (simRaw + 1) / 2 ∈ [0, 1]`
-4. Also compute paragraph-level similarity (context)
+- build pairwise similarities
+- detect upper and lower gaps per node
+- classify neighbors into upper, middle, and lower bands
+- connect reciprocal-upper relationships
+- build core components with union-find
+- assign leftover nodes by voting
 
-Output: `QueryRelevanceResult` with `statementScores` Map<stmtId, QueryRelevanceStatementScore>
+More concretely, it owns:
 
-Per-statement record:
+- `GapRegionalizationResult`, `GapRegion`, `NodeGapProfile`, and `GapRegionalizationMeta`
+- the local cosine and summary-stat helpers it needs
+- the reciprocal-upper edge construction used to define cores
+- the vote-assignment step that places non-core nodes into nearby regions when possible
 
-- `querySimilarity` — [-1, 1] (canonical, for decisions)
-- `querySimilarityNormalized` — [0, 1] (UI display only)
-- `simRaw` — deprecated alias
-- `embeddingSource` — 'statement' | 'paragraph' | 'none'
-- `paragraphSimRaw` — context value
+`interpret.ts` uses this file as the source of region membership. In the current design, regions come from here, while basin identity comes from basin inversion.
 
-**`annotateStatements(input)`**
+## How the directory fits together
 
-Convenience wrapper: enriches statements and optionally computes query relevance in one call.
+The live call flow is:
 
-**INVERSION TEST:** L1. Pure cosine math; no semantic context crosses boundary.
+`engine.ts` -> `measure.ts` -> `interpret.ts` -> `annotate.ts`
 
----
+And inside interpretation:
 
-## engine.ts
+- `interpret.ts` calls `algorithms/basin-inversion-bayesian.ts` for basin structure
+- `interpret.ts` calls `algorithms/gap-regionalization.ts` for region construction
 
-**Phase 4: Orchestration** (full pipeline coordinator)
+`layout.ts` is optional support during measurement, and `types.ts` is the shared contract layer for everything else.
 
-Composes all phases in strict sequence: measure → interpret → annotate → query.
+## What is outdated in older docs
 
-**`buildGeometryPipeline(input): GeometryPipelineResult`**
+If you see older notes about this directory, a few things have changed:
 
-**Input:**
+- node-level geometry now centers on `recognitionMass`, not `isolationScore`
+- region construction is gap-driven in current code
+- the active basin algorithm is the Bayesian implementation
+- `engine.ts` returns `substrate`, `interpretation`, and optional `queryRelevance`; statement enrichment happens in place
 
-- `paragraphs` — ShadowParagraph[]
-- `statements` — ShadowStatement[]
-- `paragraphEmbeddings` — Map<paragraphId, Float32Array> | null
-- `statementEmbeddings` — optional Map<stmtId, Float32Array>
-- `embeddingBackend` — 'webgpu' | 'wasm' | 'none' (default 'wasm')
-- `basinInversionResult` — optional (feeds interpret phase)
-- `queryEmbedding` — optional Float32Array (triggers query relevance phase)
+## Practical reading order
 
-**Pipeline:**
+For most tasks, read these files in this order:
 
-1. **Measure** → `measureSubstrate(paragraphs, paragraphEmbeddings, ...)`
-2. **Interpret** → `interpretSubstrate(substrate, paragraphEmbeddings)`
-3. **Annotate** → `enrichStatementsWithGeometry(statements, paragraphs, substrate, interpretation)`
-4. **Query** → `computeQueryRelevance(...)` if queryEmbedding provided
+1. `index.ts` to see the public surface
+2. `engine.ts` to see the top-level flow
+3. `measure.ts` for substrate construction
+4. `interpret.ts` for region and basin logic
+5. `annotate.ts` for statement-facing behavior
+6. `types.ts` when you need the exact contract
 
-**Output: `GeometryPipelineResult`**
-
-- `substrate` — MeasuredSubstrate | DegenerateSubstrate
-- `interpretation` — SubstrateInterpretation (gate, regions, corpusMode, periphery)
-- `queryRelevance` — QueryRelevanceResult | null
-
-**Design:**
-
-- Single call point for full pipeline; no intermediate returns
-- Phase discipline enforced: each phase reads only from previous output
-- Layout and query are side-computations (no logic deps)
-- For fine-grained control, import measure/interpret/annotate directly
-
-**INVERSION TEST:** L1. Orchestration only; all phases are L1.
-
----
-
-## layout.ts
-
-Dimensionality reduction via UMAP to 2D visualization coordinates.
-
-**`computeUmapLayout(paragraphIds, embeddings, seed=42): Layout2DResult`**
-
-Uses `umap-js` library to project high-dimensional embeddings to 2D.
-
-**Pipeline:**
-
-1. Gather vectors; skip missing embeddings
-2. Handle degenerate: < 2 vectors → return all zeros
-3. Create seeded UMAP instance (nNeighbors=min(15, N-1), minDist=0.1)
-4. Fit and project to 2D
-5. Normalize to [-1, 1]² bounding box
-6. Build coordinate map; pad missing IDs with [0, 0]
-
-**Output: `Layout2DResult`**
-
-- `method` — always 'umap'
-- `coordinates` — Record<paragraphId, [x, y]> ∈ [-1, 1]²
-- `buildTimeMs` — elapsed time
-
-**Role:** Visualization only. No downstream logic depends on layout; safe to compute asynchronously.
-
-**INVERSION TEST:** L1. Math on embeddings only; no label context.
-
----
-
-## index.ts
-
-Public API surface. Exports types and key functions for downstream consumption.
-
-**Type Exports:**
-
-- Substrate: `GeometricSubstrate, DegenerateSubstrate, SubstrateHealth`
-- Nodes/graphs: `NodeLocalStats, PairwiseField, PairwiseFieldStats, MutualRankEdge, MutualRankGraph`
-- Regions: `MeasuredRegion, RegionizationMeta`
-- Interpretation: `SubstrateInterpretation, PipelineGateResult, PeripheryResult`
-- Annotations: `NodeStructuralProfile, BasinNodeProfile`
-- Enrichment/query: `EnrichmentResult, QueryRelevanceResult, QueryRelevanceStatementScore`
-
-**Function Exports:**
-
-- Orchestration: `buildGeometryPipeline` (full pipeline)
-- Phase functions: `measureSubstrate, interpretSubstrate, enrichStatementsWithGeometry, computeQueryRelevance`
-- Substrate builders: `buildPairwiseField, buildMutualRankGraph, computeNodeStats`
-- Utilities: `quantize, computeExtendedStatsFromArray, computeUmapLayout`
-- Type guards: `isDegenerate`
-
----
-
-## Geometry Pipeline Flow
-
-**Full Pipeline (measure → interpret → annotate → engine):**
-
-```
-Input (paragraphs, embeddings, statements, optional: queryEmbedding)
-         ↓
-[PHASE 1: MEASURE] — measureSubstrate()
-         ├─ Pairwise Field Construction
-         │   ├─ Compute N×N cosine similarities
-         │   ├─ Quantize to 6 decimals (stability)
-         │   ├─ Generate percentile distribution (p10, p25, p50, p75, p90, p95)
-         │   └─ Rank neighbors per node
-         ├─ Mutual Recognition Graph
-         │   ├─ Apply dynamic threshold (μ + σ)
-         │   ├─ Filter to symmetric edges (source < target, canonical)
-         │   └─ Build adjacency bidirectional index
-         ├─ Node Statistics
-         │   ├─ Compute isolation score per node (inverse of neighbor count)
-         │   ├─ Determine mutual rank degree
-         │   └─ Collect model indices and statement IDs
-         └─ Degenerate Check + Layout
-             ├─ Flag if <3 edges or insufficient structure
-             └─ Compute UMAP 2D projection
-         ↓
-[Output: GeometricSubstrate | DegenerateSubstrate]
-         ↓
-[PHASE 2: INTERPRET] — interpretSubstrate()
-         ├─ Gate Evaluation
-         │   ├─ Measure density, distribution, discriminationRange
-         │   ├─ Apply thresholds: structure sufficient? (edgeCount ≥ 3, discriminationRange ≥ 0.2)
-         │   └─ Return gate verdict: 'proceed' | 'skip_geometry' | 'insufficient_structure'
-         ├─ Basin/Gap Topology Detection
-         │   ├─ Invoke basin inversion (KDE, Bayesian, or gap-regionalization)
-         ├─ Region Construction
-         │   ├─ Build region identities (id, kind, nodeIds, sourceId)
-         │   ├─ Populate statementIds from nodeIds
-         │   └─ Compute region metrics (internalDensity, isolation, modelDiversity)
-         ├─ Periphery Classification
-         │   ├─ Identify isolated/low-neighborhood nodes
-         │   ├─ Determine corpus mode: dominant-core | parallel-cores | no-geometry
-         │   └─ Compute peripheralRatio and largestBasinRatio
-         ├─ Structural Profiles
-         │   ├─ Measure inter/intra basin similarities per-node
-         │   └─ Map node alignment strengths and layout gaps
-         └─ Region Population
-             └─ Link nodes to regions; attach basin metadata to nodes
-         ↓
-[Output: SubstrateInterpretation]
-         ├─ gate: PipelineGateResult
-         ├─ regions: MeasuredRegion[]
-         ├─ corpusMode: 'dominant-core' | 'parallel-cores' | 'no-geometry'
-         ├─ structuralProfiles, basinNodeProfiles
-         └─ peripheralNodeIds, largestBasinRatio, basinByNodeId, nodeAnnotations
-         ↓
-[PHASE 3: ANNOTATE] — enrichStatementsWithGeometry() + computeQueryRelevance()
-         ├─ Statement Enrichment
-         │   ├─ Map statements → paragraphs → nodes
-         │   ├─ Attach geometricCoordinates (paragraphId, regionId, basinId, isolationScore)
-         │   └─ Report enrichment success/failures
-         └─ Query Relevance (if queryEmbedding provided)
-             ├─ Score each statement vs. query embedding
-             ├─ Use statement embedding if available; fallback to paragraph embedding
-             ├─ Compute cosine similarity [-1, 1] (canonical) and normalized [0, 1]
-             └─ Determine embeddingSource (statement | paragraph | none)
-         ↓
-[Output: Enriched statements with geometricCoordinates + QueryRelevanceResult]
-         ↓
-[PHASE 4: ENGINE] — buildGeometryPipeline()
-         ├─ Orchestrates all phases in sequence
-         ├─ Threads results through phase boundaries
-         └─ Returns combined GeometryPipelineResult
-         ↓
-[Output: Complete pipeline result]
-         ├─ substrate (GeometricSubstrate | DegenerateSubstrate)
-         ├─ interpretation (SubstrateInterpretation)
-         ├─ enrichedStatements (with geometricCoordinates)
-         └─ queryRelevance (QueryRelevanceResult | null)
-```
-
-**Design Principles:**
-
-- **Phase discipline:** Each phase reads only from previous output. No backward references.
-- **Epistemic boundary (L1-only):** No semantic interpretation in geometry; all decisions based on embeddings, similarity distributions, and structural graphs.
-- **Collect-then-Construct:** All metrics derived before objects fully built. Prevents partial state.
-- **Dual geometry lenses:** Basin (peaked density) and gap (reciprocal-upper clustering) kept separate.
-- **Degenerate safety:** All builders return valid (empty/isolated) substrates on failure; downstream code checks `isDegenerate()`.
-- **Quantization for stability:** 6-decimal rounding on similarities prevents floating-point artifacts in thresholds.
-- **Canonical edges:** Mutual recognition edges stored as source|target with lexicographic ordering.
-
----
-
-## Summary of Architecture
-
-**Consolidated Structure:**
-
-The geometry module has evolved from 7+ individual files into a **4-phase orchestrator pattern** with clear separation of concerns:
-
-1. **Measure** (substrate.ts inlined) — pure similarity math
-2. **Interpret** (gating + regions inlined) — topological classification
-3. **Annotate** (enrichment + query relevance inlined) — statement decoration
-4. **Engine** (orchestrator) — phase sequencing
-
-**Design Principles:**
-
-- **Phase discipline:** Each phase reads only from previous output. No backward references.
-- **Epistemic boundary (L1-only):** No semantic interpretation in geometry; all decisions based on embeddings, similarity distributions, and structural graphs.
-- **Collect-then-Construct:** All metrics derived before objects fully built. Prevents partial state.
-- **Dual geometry lenses:** Basin (peaked density) and gap (reciprocal-upper clustering) kept separate.
-- **Degenerate safety:** All builders return valid (empty/isolated) substrates on failure; downstream code checks `isDegenerate()`.
-- **Quantization for stability:** 6-decimal rounding on similarities prevents floating-point artifacts in thresholds.
-- **Canonical edges:** Mutual recognition edges stored as source|target with lexicographic ordering.
-
-**Entry Points:**
-
-- **Full pipeline:** `buildGeometryPipeline(input)` (engine.ts)
-- **Substrate only:** `measureSubstrate(paragraphs, embeddings)` (measure.ts)
-- **Interpretation only:** `interpretSubstrate(substrate, paragraphs)` (interpret.ts)
-- **Individual phases:** import directly for fine-grained control
-
-**Basin Topology:**
-
-Three complementary algorithms in `algorithms/`:
-
-- **Peak-finding (KDE):** Stable valleys across bandwidth sweep
-- **Bayesian change-point:** Per-node boundaries with Jaccard-gated union-find
-- **Gap regionalization:** Dual-gap clustering with reciprocal-upper edges
-
-All return compatible `BasinInversionResult` for drop-in use.
+If the task is specifically about clustering behavior, jump from `interpret.ts` into `algorithms/`.

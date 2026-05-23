@@ -37,6 +37,7 @@ import type { MeasuredRegion, PeripheryResult } from '../geometry';
 import { cosineSimilarity } from '../clustering/distance';
 import { generateTextEmbeddings } from '../clustering/embeddings';
 import { getConfigForModel } from '../clustering/config';
+import { prepareForEmbedding } from '../../shared/text-prep';
 
 export interface ClaimExclusivity {
   exclusiveIds: string[];
@@ -661,7 +662,12 @@ export async function measureProvenance(input: MeasurePhaseInput): Promise<Measu
     claimEmbeddings = precomputedClaimEmbeddings;
   } else {
     const config = getConfigForModel(input.embeddingModelId || 'bge-base-en-v1.5');
-    const raw = await generateTextEmbeddings(claims.map((c) => `${c.label}. ${c.text || ''}`), config);
+    const raw = await generateTextEmbeddings(
+      claims.map((c) =>
+        prepareForEmbedding('claim', `${c.label}. ${c.text || ''}`, config.modelId)
+      ),
+      config
+    );
     claimEmbeddings = new Map<string, Float32Array>();
     for (let i = 0; i < claims.length; i++) {
       const emb = raw.embeddings.get(String(i));

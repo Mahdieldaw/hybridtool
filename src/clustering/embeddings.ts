@@ -14,8 +14,8 @@ import type { ShadowParagraph } from '../shadow/shadow-paragraph-projector';
 import type { ShadowStatement } from '../shadow/shadow-extractor';
 import { EmbeddingConfig, DEFAULT_CONFIG } from './config';
 import { logInfraError } from '../errors';
-import { stripInlineMarkdown } from '../../shared/text-prep';
 export { stripInlineMarkdown, structuredTruncate } from '../../shared/text-prep';
+import { prepareForEmbedding } from '../../shared/text-prep';
 
 //
 // EMBEDDING RESULT TYPES
@@ -181,57 +181,42 @@ async function decodeEmbeddingsResultAsync(
   label: string
 ): Promise<Map<string, Float32Array>> {
   const dims = Number(result?.dimensions) || expectedDims;
-  if (dims < expectedDims) {
-    throw new Error(`Embedding dimension mismatch: expected at least ${expectedDims}, got ${dims}`);
+  if (dims !== expectedDims) {
+    throw new Error(
+      `Embedding dimension mismatch: expected ${expectedDims} dims, got ${dims} dims (label=${label})`
+    );
   }
 
   const key = result?.embeddingsKey;
-  if (typeof key === 'string' && key.length > 0) {
-    pendingEmbeddingsKeys.add(key);
-    const buf = await getEmbeddingsBuffer(key);
-    const floats = new Float32Array(buf);
-    const responseCount = Number(result?.count);
-    if (Number.isFinite(responseCount) && responseCount !== ids.length) {
-      throw new Error(
-        `Embedding response count mismatch: count=${responseCount} ids=${ids.length} dims=${dims} floats=${floats.length}. Refusing to decode embeddingsKey=${key} to avoid misaligned embeddings; normalizeEmbedding(view) is applied per-row.`
-      );
-    }
-    const count = ids.length;
-    const needed = count * dims;
-    if (floats.length < needed) {
-      throw new Error(
-        `Malformed embeddings buffer: count=${count} ids=${ids.length} dims=${dims} expectedFloats=${needed} gotFloats=${floats.length} embeddingsKey=${key}`
-      );
-    }
+  if (typeof key !== 'string' || key.length === 0) {
+    throw new Error(
+      `decodeEmbeddingsResultAsync: missing embeddingsKey in result (label=${label}). Binary mode is required; JSON-array path is not supported.`
+    );
+  }
 
-    const embeddings = new Map<string, Float32Array>();
-    for (let i = 0; i < ids.length; i++) {
-      const start = i * dims;
-      const end = start + expectedDims;
-      const row = new Float32Array(expectedDims);
-      row.set(floats.subarray(start, end));
-      embeddings.set(ids[i], normalizeEmbedding(row) as Float32Array<ArrayBuffer>);
-    }
-    return embeddings;
+  pendingEmbeddingsKeys.add(key);
+  const buf = await getEmbeddingsBuffer(key);
+  const floats = new Float32Array(buf);
+  const responseCount = Number(result?.count);
+  if (Number.isFinite(responseCount) && responseCount !== ids.length) {
+    throw new Error(
+      `Embedding response count mismatch: count=${responseCount} ids=${ids.length} dims=${dims} floats=${floats.length}. Refusing to decode embeddingsKey=${key} to avoid misaligned embeddings.`
+    );
+  }
+  const count = ids.length;
+  const needed = count * expectedDims;
+  if (floats.length < needed) {
+    throw new Error(
+      `Malformed embeddings buffer: count=${count} ids=${ids.length} dims=${expectedDims} expectedFloats=${needed} gotFloats=${floats.length} embeddingsKey=${key}`
+    );
   }
 
   const embeddings = new Map<string, Float32Array>();
   for (let i = 0; i < ids.length; i++) {
-    const rawEntry = result?.embeddings?.[i];
-    if (!rawEntry || !Array.isArray(rawEntry) || rawEntry.length === 0) {
-      throw new Error(`Missing or malformed embedding for ${label} ${ids[i]}`);
-    }
-
-    const rawData = rawEntry as number[];
-    if (rawData.length < expectedDims) {
-      throw new Error(
-        `Embedding dimension mismatch for ${label} ${ids[i]}: expected at least ${expectedDims}, got ${rawData.length}`
-      );
-    }
-
-    const truncatedData = rawData.slice(0, expectedDims);
-    const emb = new Float32Array(truncatedData);
-    embeddings.set(ids[i], normalizeEmbedding(emb) as Float32Array<ArrayBuffer>);
+    const start = i * expectedDims;
+    const row = new Float32Array(expectedDims);
+    row.set(floats.subarray(start, start + expectedDims));
+    embeddings.set(ids[i], normalizeEmbedding(row) as Float32Array<ArrayBuffer>);
   }
   return embeddings;
 }
@@ -249,14 +234,15 @@ export async function generateEmbeddings(
 ): Promise<EmbeddingResult> {
   await ensureOffscreen();
 
-  // Build texts from original statement texts (NOT _fullParagraph)
+  // Build texts from cleanText of member statements (NOT raw text or _fullParagraph)
   const statementsById = new Map(shadowStatements.map((s) => [s.id, s]));
-  const texts = paragraphs.map((p) =>
-    p.statementIds
-      .map((sid) => statementsById.get(sid)?.text || '')
+  const texts = paragraphs.map((p) => {
+    const joined = p.statementIds
+      .map((sid) => statementsById.get(sid)?.cleanText || '')
       .filter((t) => t.length > 0)
-      .join(' ')
-  );
+      .join(' ');
+    return prepareForEmbedding('paragraph', joined, config.modelId);
+  });
   const ids = paragraphs.map((p) => p.id);
 
   return new Promise((resolve, reject) => {
@@ -372,7 +358,9 @@ export async function generateStatementEmbeddings(
   await ensureOffscreen();
 
   const startTime = performance.now();
-  const texts = statements.map((s) => stripInlineMarkdown(s.text));
+  const texts = statements.map((s) =>
+    prepareForEmbedding('statement', s.cleanText, config.modelId)
+  );
   const ids = statements.map((s) => s.id);
 
   return new Promise((resolve, reject) => {

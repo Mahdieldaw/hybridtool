@@ -140,7 +140,7 @@ export function useEvidenceRows(artifact: any, selectedClaimId: string | null): 
     const queryScoreByStmt = new Map<string, number>();
     const queryScores = a?.geometry?.query?.relevance?.statementScores;
     for (const [stmtId, val] of normalizeEntries(queryScores)) {
-      const qs = typeof val === 'number' ? val : (val as any)?.querySimilarity;
+      const qs = typeof val === 'number' ? val : (val as any)?.statementQuerySimilarity;
       if (typeof qs === 'number' && Number.isFinite(qs)) queryScoreByStmt.set(String(stmtId), qs);
     }
 

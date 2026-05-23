@@ -54,7 +54,7 @@ export interface ProvenancePipelineInput {
   totalModelCount: number;
   periphery: PeripheryResult;
   queryEmbedding?: Float32Array;
-  queryRelevanceScores: Map<string, { querySimilarity: number }>;
+  queryRelevanceScores: Map<string, { statementQuerySimilarity: number }>;
   statementTexts?: Map<string, string>;
   totalCorpusStatements: number;
   precomputedClaimEmbeddings?: Map<string, Float32Array>;

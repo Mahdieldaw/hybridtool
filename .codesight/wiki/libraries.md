@@ -75,6 +75,7 @@
 - `shared\corpus-utils.ts` — deriveArtifactIndex, buildCorpusTree, buildCorpusIndex, getParagraphsForClaim, getModelsForClaim, getBasinsForClaim, …
 - `shared\types\turns.ts` — isUserTurn, isAiTurn, ProbeResult, ProbeCorpusHit, ProbeSessionResponse, ProbeSession, …
 - `shared\measurement-registry.ts` — assertMeasurementConsumer, collectMeasurementViolation, getCollectedMeasurementViolations, clearCollectedMeasurementViolations, Consumer, MeasurementStatus, …
+- `shared\text-prep.ts` — structuredTruncate, stripInlineMarkdown, cleanTextForProcessing, prepareForEmbedding, TEXT_PREP_VERSION, EMBEDDING_BUDGET_QUERY, …
 - `shared\provider-config.ts` — canonicalCitationOrder, buildCitationSourceOrder, selectBestProvider, isProviderAuthorized, ProviderRole, CANONICAL_PROVIDER_ORDER, …
 - `shared\types\provider.ts` — HTOSError, ProviderAuthError, ProviderError, ProviderKey, ProviderErrorType, HTOSErrorCode
 - `shared\citation-utils.ts` — normalizeProviderId, normalizeCitationSourceOrder, resolveProviderId, resolveModelDisplayName, getCitationSourceOrder
@@ -83,7 +84,6 @@
 - `shared\scoped-mass.ts` — scopedShare, getScopeDenominator, ScopeRef, ScopeDenominatorMode
 - `shared\artifact-processor.ts` — ArtifactProcessor, Artifact, ProcessedResponse
 - `shared\think-utils.ts` — computeThinkFlag, ComputeThinkFlagArgs, AI_THINK_FLAG
-- `shared\text-prep.ts` — structuredTruncate, stripInlineMarkdown
 - `shared\cognitive-artifact.ts` — buildCognitiveArtifact
 
 ## Geometry (9 files)
@@ -151,8 +151,8 @@
 ## Clustering (3 files)
 
 - `src\clustering\embeddings.ts` — cleanupPendingEmbeddingsBuffers, generateEmbeddings, generateTextEmbeddings, generateStatementEmbeddings, getEmbeddingStatus, EmbeddingResult, …
-- `src\clustering\distance.ts` — getCosineSimilarityDimensionMismatchCount, resetCosineSimilarityDimensionMismatchCount, cosineSimilarity
 - `src\clustering\corpus-search.ts` — searchCorpus, CorpusSearchHit
+- `src\clustering\distance.ts` — cosineSimilarity, cosineSimilarityRaw
 
 ---
 _Back to [overview.md](./overview.md)_

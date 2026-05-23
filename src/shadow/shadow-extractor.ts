@@ -12,7 +12,7 @@
 
 import { Stance, classifyStance, detectSignals } from './statement-types';
 import { isExcluded } from './exclusion-rules';
-import { stripInlineMarkdown } from '../../shared/text-prep';
+import { cleanTextForProcessing } from '../../shared/text-prep';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TYPES
@@ -83,22 +83,7 @@ export interface ShadowExtractionResult {
 // TEXT PROCESSING HELPERS
 // ═══════════════════════════════════════════════════════════════════════════
 
-/**
- * Strip markdown formatting for internal processing (classification, filtering).
- * Does NOT modify stored `text` — raw original is preserved there.
- */
-function cleanTextForProcessing(raw: string): string {
-  let out = raw;
-  // Strip header prefixes
-  out = out.replace(/^#{1,6}\s+/gm, '');
-  // Strip blockquote prefixes
-  out = out.replace(/^>\s?/gm, '');
-  // Strip table pipes → space
-  out = out.replace(/\|/g, ' ');
-  // Strip bold/italic/backticks
-  out = stripInlineMarkdown(out);
-  return out.trim();
-}
+// cleanTextForProcessing is imported from shared/text-prep (canonical location)
 
 /**
  * Split text into sentences with protection for common abbreviations

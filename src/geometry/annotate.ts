@@ -27,10 +27,9 @@ export interface EnrichmentResult {
 // ─── Query relevance types ────────────────────────────────────────────────────
 
 export interface QueryRelevanceStatementScore {
-  querySimilarity: number; // [-1,1] raw cosine (CANONICAL for pipeline decisions)
-  querySimilarityNormalized: number; // [0,1] (cos+1)/2 — for UI display only
-  embeddingSource: 'statement' | 'paragraph' | 'none';
-  paragraphSimRaw: number; // [-1,1] raw cosine at paragraph level
+  statementQuerySimilarity: number;    // [-1,1] raw cosine from statement embedding (never null in healthy run; missing throws)
+  querySimilarityNormalized: number;   // [0,1] (cos+1)/2 — for UI display only
+  paragraphQuerySimilarity: number | null; // [-1,1] diagnostic; null if no paragraph embedding
 }
 
 export interface QueryRelevanceResult {
@@ -141,6 +140,21 @@ export function computeQueryRelevance(input: {
     }
   }
 
+  // Validate: every statement must have a statement embedding
+  if (statementEmbeddings) {
+    const missingIds: string[] = [];
+    for (const st of statements) {
+      if (!statementEmbeddings.has(st.id)) {
+        missingIds.push(st.id);
+      }
+    }
+    if (missingIds.length > 0) {
+      throw new Error(
+        `computeQueryRelevance: missing statement embeddings for IDs: ${missingIds.join(', ')}`
+      );
+    }
+  }
+
   const statementScores = new Map<string, QueryRelevanceStatementScore>();
 
   for (const st of statements) {
@@ -148,22 +162,22 @@ export function computeQueryRelevance(input: {
     const stmtEmb = statementEmbeddings ? (statementEmbeddings.get(st.id) ?? null) : null;
     const paraEmb = pid && paragraphEmbeddings ? (paragraphEmbeddings.get(pid) ?? null) : null;
 
-    const emb = stmtEmb || paraEmb || null;
-    const embeddingSource: 'statement' | 'paragraph' | 'none' = stmtEmb
-      ? 'statement'
-      : paraEmb
-        ? 'paragraph'
-        : 'none';
+    if (!stmtEmb) {
+      throw new Error(
+        `computeQueryRelevance: statement embedding missing for statementId=${st.id}`
+      );
+    }
 
-    const querySimilarity = emb ? cosineSimilarity(queryEmbedding, emb) : 0;
-    const querySimilarityNormalized = clamp01((querySimilarity + 1) / 2);
-    const paragraphSimRaw = paraEmb ? cosineSimilarity(queryEmbedding, paraEmb) : 0;
+    const statementQuerySimilarity = cosineSimilarity(queryEmbedding, stmtEmb);
+    const querySimilarityNormalized = clamp01((statementQuerySimilarity + 1) / 2);
+    const paragraphQuerySimilarity = paraEmb
+      ? cosineSimilarity(queryEmbedding, paraEmb)
+      : null;
 
     statementScores.set(st.id, {
-      querySimilarity,
+      statementQuerySimilarity,
       querySimilarityNormalized,
-      embeddingSource,
-      paragraphSimRaw,
+      paragraphQuerySimilarity,
     });
   }
 

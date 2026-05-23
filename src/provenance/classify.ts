@@ -32,7 +32,7 @@ export interface ClassifyPhaseInput {
   passageRoutingResult: PassageRoutingResult | null;
   paragraphEmbeddings: Map<string, Float32Array>;
   claimEmbeddings: Map<string, Float32Array>;
-  queryRelevanceScores: Map<string, { querySimilarity: number }>;
+  queryRelevanceScores: Map<string, { statementQuerySimilarity: number }>;
   /** Required — provided by Phase 1 (runMeasurePhase). No fallback. */
   ownershipMap: Map<string, Set<string>>;
   /** Canonical statement IDs per claim (from mixed-method provenance). */
@@ -161,7 +161,7 @@ export function computeStatementClassification(
     const statementQueryRelevance: Record<string, number> = {};
     for (const sid of unclaimedIds) {
       const qr = queryRelevanceScores.get(sid);
-      statementQueryRelevance[sid] = qr?.querySimilarity ?? 0;
+      statementQueryRelevance[sid] = qr?.statementQuerySimilarity ?? 0;
     }
 
     scoredParagraphs.push({

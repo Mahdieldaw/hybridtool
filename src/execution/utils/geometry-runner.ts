@@ -4,10 +4,9 @@ import {
   generateEmbeddings,
   generateTextEmbeddings,
   generateStatementEmbeddings,
-  stripInlineMarkdown,
-  structuredTruncate,
   getEmbeddingStatus,
 } from '../../clustering/index.js';
+import { prepareForEmbedding, TEXT_PREP_VERSION } from '../../../shared/text-prep.js';
 import type { EmbeddingConfig, EmbeddingResult, StatementEmbeddingResult } from '../../clustering/embeddings.js';
 import { getErrorMessage } from '../../errors/handler.js';
 import {
@@ -69,6 +68,8 @@ interface GeometryOptions {
           paragraphCount?: number;
           paragraphIndex?: string[];
           embeddingVersion: number;
+          textPrepVersion?: number;
+          sourceHash?: string;
           timestamp: number;
         };
       }
@@ -183,15 +184,11 @@ export async function buildGeometryAsync(
       (payload && typeof payload.originalPrompt === 'string' && payload.originalPrompt) ||
       (context && typeof context.userMessage === 'string' && context.userMessage) ||
       '';
-    const cleanedQuery = stripInlineMarkdown(String(rawQuery || '')).trim();
-    const truncatedQuery = structuredTruncate(cleanedQuery, 1740);
-    const queryTextForEmbedding =
-      truncatedQuery &&
-        !truncatedQuery
-          .toLowerCase()
-          .startsWith('represent this sentence for searching relevant passages:')
-        ? `Represent this sentence for searching relevant passages: ${truncatedQuery}`
-        : truncatedQuery;
+    const queryTextForEmbedding = prepareForEmbedding(
+      'query',
+      String(rawQuery || ''),
+      embeddingConfig.modelId
+    );
 
     const queryEmbeddingPromise = (async () => {
       try {
@@ -483,6 +480,21 @@ export async function buildGeometryAsync(
               ? new Float32Array(results.queryEmbedding as Float32Array).buffer
               : null;
 
+        // Compute sourceHash over ordered cleaned statement source texts
+        const computeSourceHashGR = (inputs: string[]): string => {
+          let h = 5381;
+          for (const s of inputs) {
+            for (let i = 0; i < s.length; i++) {
+              h = ((h << 5) + h) ^ s.charCodeAt(i);
+            }
+            h = ((h << 5) + h) ^ 0x1e;
+          }
+          return (h >>> 0).toString(16);
+        };
+        const stmtSourceHash = computeSourceHashGR(
+          (shadowResult.statements || []).map((s: ShadowStatement) => s.cleanText)
+        );
+
         if (packedStatements || packedParagraphs || queryBuffer) {
           try {
             await options.sessionManager.persistEmbeddings(context.canonicalAiTurnId, {
@@ -508,6 +520,8 @@ export async function buildGeometryAsync(
                   }
                   : {}),
                 embeddingVersion: 2,
+                textPrepVersion: TEXT_PREP_VERSION,
+                sourceHash: stmtSourceHash,
                 timestamp: Date.now(),
               },
             });

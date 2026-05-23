@@ -1,540 +1,276 @@
-# concierge-service — file digest (singularity prompting, editorial arrangement, and evidence presentation)
+# concierge-service - file digest
 
----
+This digest covers the source files in `src/concierge-service`. Test files and generated dump-style digest files are intentionally excluded.
 
-## Architecture Overview
+## Role In The System
 
-**Concierge Service:** The concierge-service module orchestrates the final synthesis layer—transforming structured claims, passages, and routing signals into a curated evidence substrate and prompt context for the singularity (editorial) model. It handles prompt construction, editorial thread arrangement, and spatial positioning of claims for human-centered reading.
+`concierge-service` prepares the final synthesis context for the singularity answer. It does three related jobs:
 
+- Builds a concierge prompt around the user query and optional evidence substrate.
+- Asks an editorial mapper to arrange already-extracted claim and unclaimed evidence into reading threads.
+- Resolves those editorial threads back into text for the singularity prompt, with a separate position brief for claim arrangement.
+
+The current implementation is claim/unclaimed-run based. It does not build the older passage-density or passage-routing index described by previous digests.
+
+## Current Flow
+
+```text
+CorpusTree + claimed statement ids
+  -> buildUnclaimedRuns()
+  -> buildEditorialPrompt()
+  -> editorial model returns JSON
+  -> parseEditorialOutput()
+  -> artifact.editorialAST
+  -> buildEvidenceSubstrate()
+  -> buildConciergePrompt()
+  -> singularity provider input
 ```
-Pipeline Output (artifact, mapping response)
-         ↓
-[EDITORIAL MAPPER] → buildEditorialPrompt()
-         ├─ Passage index (density, routing, conflicts)
-         ├─ Unclaimed groups (relevance scores)
-         └─ Editorial instruction set → LLM → EditorialAST
-         ↓
-[EDITORIAL PARSER] → parseEditorialOutput()
-         ├─ Validate threads + passage IDs
-         ├─ Enforce anchor requirement per thread
-         └─ Returns EditorialAST (validated)
-         ↓
-[EVIDENCE SUBSTRATE] → buildEvidenceSubstrate()
-         ├─ Resolve thread items → passage text
-         ├─ Format with role metadata
-         └─ Combine editorial threads + mapping response
-         ↓
-[POSITION BRIEF] → buildPositionBrief()
-         ├─ Bucket-anchor algorithm (support ratios)
-         ├─ Format tensions side-by-side
-         └─ Spatial arrangement for concierge
-         ↓
-[CONCIERGE PROMPT] → buildConciergePrompt()
-         ├─ Singularity prompt template
-         ├─ Prior context (if fresh spawn)
-         ├─ Evidence substrate injection
-         └─ User query wrapper
-         ↓
-Singularity Model Input
-```
-
-**Directory Organization:**
-
-- `editorial-mapper.ts` — **Passage Indexing & Prompting:** Builds editorial prompt, parses LLM editorial output into EditorialAST
-- `evidence-substrate.ts` — **Text Resolution:** Resolves editorial thread item IDs to batch text, formats for singularity input
-- `position-brief.ts` — **Spatial Arrangement:** Bucket-anchor algorithm, tension visualization, geometric positioning for concierge context
-- `ConciergeService.test.ts` — Unit tests for prompt builders and parsing functions
-
-**Key Invariants:**
-
-- **No text generation**: Editorial mapper only arranges pre-extracted passages; singularity model fills the final answer
-- **Validation-first**: All editorial output validated before passing to concierge; hallucinated passage IDs dropped with error logging
-- **Spatial geometry**: Position brief uses visual arrangement (boxes, side-by-side) to convey tensions and structure without labels
-- **Role-driven thread assembly**: Passages tagged with roles (anchor, support, context, reframe, alternative) to guide editorial arrangement
-
----
 
 ## concierge-service.ts
 
-**Main API — Prompt Construction, Handoff Protocol, Prior Context**
+Builds the final singularity prompt.
 
+Exports:
 
-**Feature Flag:**
-```typescript
-```
+- `ConciergePromptOptions`
+- `buildConciergePrompt(userMessage, options?)`
+- `ConciergeService`
 
-**Key Types:**
+### Options
 
-- `PriorContext` — Handoff distilled from prior conversation + commit summary for fresh spawns
-  - `committed: string | null` — user's decision/commitment from prior interaction
-  
-- `ConciergePromptOptions` — Configuration for prompt building
-  - `priorContext?: PriorContext` — threaded context from prior turn
-  - `evidenceSubstrate?: string` — editorial threads + mapping response
+`ConciergePromptOptions` currently includes:
 
-**Handoff Protocol:**
+- `evidenceSubstrate?: string`
+- `isFirstTurn?: boolean`
 
+`isFirstTurn` is present in the type but is not currently used by `buildConciergePrompt`.
 
-```
-constraints: [hard limits]
-eliminated: [ruled-out options]
-preferences: [trade-off signals]
-context: [situational facts]
->>>COMMIT: [only if user commits]
-```
+### User Message Escaping
 
-Rules:
-- Only include if meaningful context emerged
-- Terse per item (few words, semicolon-separated)
-- `>>>COMMIT` signals user is ready to execute
-- Never reference in visible response to user
+The internal `escapeUserMessage(msg)` helper:
 
-**Main Prompt Builders:**
+- Wraps the user message in a fenced code block.
+- Escapes markdown code fences inside the message.
+- Defuses `</query>` by rewriting it to avoid breaking the prompt's query wrapper.
 
-**`buildConciergePrompt(userMessage, options?): string`**
+### Prompt Shape
 
-Main entry point. Constructs singularity prompt with optional prior context and evidence substrate.
+`buildConciergePrompt` returns a long-form "Singularity Prompt" string that:
 
-**Output structure:**
-1. **Role framing** — "You are answering a real question from someone who needs to move forward"
-2. **Context setting** — Multiple minds examined this → noise removed → landscape filtered by person
-3. **Prior context section** (if `options.priorContext` provided)
-   - What's been decided (commit summary)
-   - Prior constraints, eliminated options, preferences, situational facts
-4. **Evidence substrate** (if provided)
-   - Editorial threads (arranged batch text)
-   - Mapping response (semantic mapper output)
-5. **Query wrapper** — User message in `<query>...</query>` tags (escaped to prevent fence breakage)
-6. **Instruction** — "Answer. Go past what was said if needed. Stay rooted in person's actual situation."
+- Frames the answer as a real decision for a real person.
+- Places the sanitized user message inside `<query>...</query>`.
+- Optionally injects `<EVIDENCE_SUBSTRATE>...</EVIDENCE_SUBSTRATE>`.
+- Instructs the model to answer beyond the provided material if needed while staying rooted in the user's situation.
 
-User message escaped via `escapeUserMessage()` — wraps in code fence, defuses `</query>` sequences to prevent prompt injection.
-
-**`buildTurn2Message(userMessage: string): string`**
-
-
-**Output:**
-```
-
-User Message:
-```...user message...```
-```
-
-
-
-**Output:**
-```
-
-User Message:
-```...user message...```
-```
-
-
-**Helper Functions:**
-
-- **`buildPriorContextSection(priorContext)`** — Formats constraints, eliminated, preferences, situation into readable sections
-- **`escapeUserMessage(msg)`** — Wraps in code fence, defuses `</query>` sequences
-
-**Exports:**
-
-```typescript
-export const ConciergeService = {
-  buildConciergePrompt,
-  buildTurn2Message,
-  buildTurn3PlusMessage,
-}
-```
-
----
+`ConciergeService` currently exposes only `buildConciergePrompt`.
 
 ## editorial-mapper.ts
 
-**Passage Indexing, Editorial Prompting, and AST Parsing**
+Builds the editorial arrangement prompt, extracts unclaimed runs, and validates editorial JSON output.
 
-Builds a passage index from density + routing data, generates editorial prompt for LLM arrangement, and validates editorial output into a structured AST.
+Imports:
 
-**Passage Index Types:**
+- Shared artifact/types: `Claim`, `EditorialAST`, `EditorialThread`, `EditorialThreadItem`, `SurfacedUnclaimedEntry`, `UnclaimedRun`.
+- Corpus tree types: `CorpusTree`, `ModelNode`.
+- `extractJsonFromContent` for parsing model output.
 
-**`IndexedPassage`**
-- `passageKey` — `claimId:modelIndex:startParagraphIndex` (unique key for editorial arrangement)
-- `claimId, claimLabel, modelIndex, modelName` — Source identification
-- `startParagraphIndex, endParagraphIndex, paragraphCount` — Range within model
-- `text` — Full passage text (concatenated shadow paragraphs)
-- `concentrationRatio, densityRatio, meanCoverageInLongestRun` — Routing metrics
-- `landscapePosition` — northStar | eastStar | mechanism | floor (from passage routing)
-- `isLoadBearing, isSoleSource` — Structural role indicators
-- `conflictClusterIndex` — If part of conflict cluster (links to others for editorial arrangement)
-- `continuity: { prev, next }` — Passage before/after in stream (source continuity metadata)
+### Unclaimed Run Extraction
 
-**`IndexedUnclaimedGroup`**
-- `groupKey` — `unclaimed:claimId:modelIndex:paragraphIndex` (unique identifier)
-- `nearestClaimId` — Closest claim by cosine similarity
-- `paragraphs[]` — Array of unclaimed paragraph entries with statement texts
-- `meanQueryRelevance, maxQueryRelevance` — Relevance scores
+`buildUnclaimedRuns(corpus, claimedStatementIds)`
 
-**`buildPassageIndex(...): { passages, unclaimed }`**
+- Walks each model in corpus order.
+- Sorts paragraphs by `paragraphOrdinal`.
+- Sorts statements by `statementOrdinal`.
+- Groups consecutive statements whose IDs are not in `claimedStatementIds`.
+- Flushes a run whenever a claimed statement interrupts it.
+- Emits stable run IDs in the form `u_m{modelIndex}_{ordinal}`.
+- Stores `modelIndex`, `statementIds`, and concatenated run text.
 
-Constructs passage index from pipeline output.
+This does not assign unclaimed runs to claims. It only preserves contiguous uncaptured source material for editorial selection.
 
-**Input:**
-- `claimDensity` — per-claim passage profiles
-- `passageRouting` — routing result (load-bearing gates, landscape positions, clusters)
-- `statementClassification` — claimed/unclaimed statement routing
-- `shadow` — paragraph corpus
-- `claims` — claim definitions
-- `citationSourceOrder` — modelIndex → provider name mapping
-- `continuityMap` — passage continuity metadata
+`buildUnclaimedStatementMeta(corpus, claimedStatementIds)`
 
-**Output:**
-- `passages[]` — IndexedPassage array sorted by claimId + modelIndex + startParagraphIndex
-- `unclaimed[]` — IndexedUnclaimedGroup array
+- Builds a map from unclaimed statement id to `{ modelIndex, paragraphOrdinal, statementOrdinal }`.
+- Used later to validate surfaced unclaimed statement IDs and sort them back into canonical corpus order.
 
-**Algorithm:**
+### Editorial Prompt Construction
 
-1. Build lookups: paragraph → (modelIndex, paragraphIndex), claims → labels, clusters → claimId → clusterIndex
-2. Iterate density profiles → construct passages with text concatenation and routing metadata
-3. Extract unclaimed groups → map to nearest claim + format statement texts
+`buildEditorialPrompt(userQuery, corpus, unclaimedRuns, claims, claimedStatementIds)`
 
-**Editorial Prompting:**
+Builds a prompt for an editorial model. The model is asked to arrange useful evidence into threads, not generate the final answer.
 
-**`buildEditorialPrompt(userQuery, passages, unclaimed, corpusShape): string`**
+The prompt contains:
 
-Generates instruction prompt for editorial LLM to arrange passages into threaded document.
+- User query.
+- Full corpus by model in document order.
+- Claimed text as normal prose.
+- Unclaimed runs cordoned into `UNCLAIMED_RUN` blocks and individual unclaimed statements labeled with statement IDs.
+- Claim inventory with claim id, label, and text.
+- Thread construction instructions.
+- Role definitions.
+- Required JSON schema.
 
-**Output sections:**
+Allowed item roles:
 
-1. **Role** — "You are an editorial arranger. Arrange passages into threaded reading document."
-   - CRITICAL CONSTRAINTS:
-     - No new text generation
-     - Every passage ID must come from provided list
-     - Each thread must have at least one anchor
-     - No passage appears in multiple threads
+- `anchor`
+- `development`
+- `alternative`
 
-2. **User Query** — Original query being answered
+Allowed item types in output:
 
-3. **Corpus Shape** — Metadata for editorial context
-   - Passage count, claim count, conflict count
-   - Concentration spread (min/max/mean)
-   - Landscape composition (northStar/mechanism/eastStar/floor counts)
+- `claim`, with an `id` from the claim inventory.
+- `surfaced_unclaimed`, with `statement_ids` from unclaimed-run blocks.
 
-4. **Passages** — Full passage inventory with metadata
-   ```
-   ### passageKey
-   - Model: modelName (index)
-   - Claim: "label" (id)
-   - Landscape: <position>
-   - Concentration: X, Density: Y, μRunCovg: Z
-   - Load-bearing: true/false [SOLE SOURCE] [CONFLICT cluster N] [length]
-   
-   <full passage text>
-   ```
+Prompt invariants:
 
-5. **Unclaimed Groups** (if any)
-   - Nearest claim, relevance scores, statement texts
+- Each thread should have an anchor.
+- Each claim ID should appear at most once.
+- Exactly one thread should have `start_here: true`.
+- `thread_order` should include every thread.
+- Unclaimed text should be selected by statement ID, not assigned to a claim.
 
-6. **Item Roles** — anchor | support | context | reframe | alternative
+### Editorial Output Parsing
 
-7. **Output Format** — JSON contract for EditorialAST
-   ```json
-   {
-     "orientation": "single sentence describing landscape shape",
-     "threads": [
-       {
-         "id": "thread_1",
-         "label": "short title",
-         "why_care": "one sentence on why this matters",
-         "start_here": true,
-         "items": [
-           { "id": "<passageKey>", "role": "anchor" },
-           { "id": "<passageKey>", "role": "support" }
-         ]
-       }
-     ],
-     "thread_order": ["thread_1", ...],
-     "diagnostics": {
-       "flat_corpus": false,
-       "conflict_count": N,
-       "notes": "editorial notes"
-     }
-   }
-   ```
+`parseEditorialOutput(rawText, validClaimIds, unclaimedStatementMeta)`
 
-**Rules baked into prompt:**
-- Orientation: single sentence only
-- Every thread must contain ≥1 anchor
-- Passage/unclaimed key used ≤1 times across all threads
-- thread_order must list every thread id
-- start_here: true on exactly one thread
-- Prefer 2-5 rich threads over many thin ones
-- Group conflict passages (same cluster) together with roles "anchor" + "alternative"
+Validates the editorial model's JSON and returns:
 
----
-
-## Editorial Output Parser
-
-**`parseEditorialOutput(rawText, validPassageKeys, validUnclaimedKeys): EditorialParseResult`**
-
-Validates editorial LLM output and transforms into EditorialAST.
-
-**Input:**
-- `rawText` — Raw editorial LLM response (may contain JSON + surrounding text)
-- `validPassageKeys` — Set of valid `passageKey` strings from `buildPassageIndex()`
-- `validUnclaimedKeys` — Set of valid `groupKey` strings from unclaimed groups
-
-**Validation Pipeline:**
-
-1. **Extract JSON** — Parse JSON from code fence or structured content
-2. **Orientation validation** — Check for non-empty string
-3. **Threads array** — Require threads[] present
-4. **Per-thread validation:**
-   - Check thread.id, label, why_care, items array
-   - Per-item validation:
-     - Reject hallucinated IDs (not in validPassageKeys ∪ validUnclaimedKeys)
-     - Reject duplicate IDs within editorial output
-     - Map role to valid set; default to "support" if unknown
-   - Require ≥1 anchor; promote first item if needed
-5. **Exactly one start_here** — Enforce (default to first thread if none set)
-6. **thread_order validation** — Ensure all thread IDs present and valid
-7. **Diagnostics** — Parse flat_corpus flag and conflict_count
-
-**Error handling:**
-- Non-fatal errors logged in `errors[]` (hallucinated IDs, missing anchors, invalid roles)
-- Parser succeeds if ≥1 valid thread remains
-- Success = `{ success: true, ast: EditorialAST, errors: [] }`
-- Failure = `{ success: false, ast: undefined, errors: [...] }`
-
-**Output: `EditorialAST`**
-```typescript
+```ts
 {
-  orientation: string;
-  threads: EditorialThread[];
-  thread_order: string[];
-  diagnostics: { flat_corpus: boolean; conflict_count: number; notes: string };
+  success: boolean;
+  ast?: EditorialAST;
+  errors: string[];
 }
 ```
 
----
+Parser behavior:
+
+- Extracts JSON from fenced or surrounding text with `extractJsonFromContent`.
+- Requires `threads` to be an array.
+- Accepts explicit claim items and legacy type-less claim-id items.
+- Drops unknown or duplicate claim IDs.
+- Drops surfaced-unclaimed items with no valid statement IDs.
+- Sorts surfaced unclaimed statement IDs by corpus sort keys.
+- Creates synthetic surfaced-unclaimed IDs as `su_{threadId}_{index}`.
+- Records surfaced entries in `ast.surfacedUnclaimed`.
+- Defaults unknown roles to `development`.
+- Promotes the first valid item to `anchor` if a thread lacks an anchor.
+- Drops threads that are empty after validation.
+- Enforces exactly one `start_here` thread, defaulting to the first valid thread when missing.
+- Completes or derives `thread_order`.
+- Preserves diagnostics as `{ flat_corpus, notes }`.
+
+Errors are accumulated for diagnostics. The parser can still succeed with recoverable errors as long as at least one valid thread remains.
 
 ## evidence-substrate.ts
 
-**Text Resolution and Evidence Presentation**
+Resolves an editorial AST back to readable evidence text for the concierge prompt.
 
-Transforms editorial AST + artifact into a readable text substrate for singularity model input.
+Export:
 
-**Passage Resolution (mirrors UI hook `usePassageResolver`):**
+- `buildEvidenceSubstrate(artifact, mappingText, citationSourceOrder)`
 
-**`buildLookupCacheFromIndex(passages, unclaimed): EvidenceSubstrateLookupCache`**
+### Resolver
 
-Pre-computes passage resolutions (text, modelName, claimLabel) from the `buildPassageIndex` output. This skips artifact traversal during rapid re-resolution. Attach to `cognitiveArtifact._editorialLookupCache`.
+The internal `buildResolver(artifact, citationSourceOrder)` resolves editorial item IDs to text, model name, and claim label.
 
-**`buildResolver(artifact, citationSourceOrder): (itemId: string) => PassageResolution | null`**
+It builds lookup material from:
 
-Builds a resolver function that maps editorial item IDs to actual passage text (fallback path if cache unavailable).
+- `artifact.semantic.claims`
+- `artifact.index.statementIndex`, when present
+- `artifact.corpus.models` as fallback
+- `artifact.mixedProvenanceResult` or `artifact.mixedProvenance`
+- `artifact.editorialAST.surfacedUnclaimed`
+- legacy `artifact.unclaimedRuns`
 
-**Resolution logic:**
+Resolution cases:
 
-1. **Unclaimed group** (itemId starts with `unclaimed:`)
-   - Lookup unclaimed group by key
-   - Concatenate unclaimed statement texts
-   - Return with modelName="unclaimed", claimLabel=nearestClaimId
+- Surfaced unclaimed synthetic ID: joins selected statement texts and reports one model name or "`N models`".
+- Legacy unclaimed run ID: returns run text and model display name.
+- Claim ID: prefers canonical statement texts from mixed provenance; falls back to claim text.
 
-2. **Passage** (itemId = `claimId:modelIndex:startParagraphIndex`)
-   - Parse claimId, modelIndex, startParagraphIndex
-   - Lookup passage in density profiles
-   - Concatenate shadow paragraph text from startParagraphIndex → endParagraphIndex
-   - Map modelIndex → model name via citationSourceOrder
-   - Return with full text, modelName, claimLabel
+Model names are resolved through `resolveModelDisplayName`.
 
-**Inputs to resolver:**
-- `artifact` — CognitiveArtifact with shadow, semantic.claims, claimDensity, statementClassification
-- `citationSourceOrder` — Maps modelIndex → provider display name
+### Thread Formatting
 
----
+The internal `formatEditorialThreads(ast, resolve)`:
 
-**Editorial Formatting:**
+- Starts with `ast.orientation` when present.
+- Orders threads by `ast.thread_order`, appending any missing thread records afterward.
+- Renders each thread label and `why_care`.
+- Renders each resolvable item as `[ROLE | modelName | claimLabel]` followed by text.
+- Skips items that cannot be resolved or have no text.
 
-**`formatEditorialThreads(ast, resolve): string`**
+### Public Assembly
 
-Renders EditorialAST into human-readable text format for evidence substrate.
+`buildEvidenceSubstrate(artifact, mappingText, citationSourceOrder)`
 
-**Output format:**
+- Adds an `=== EDITORIAL THREADS ===` section when an artifact has a non-empty editorial AST.
+- Adds an `=== MAPPING RESPONSE ===` section when `mappingText` is non-empty.
+- Returns the sections joined by blank lines.
+- Returns an empty string when neither section has content.
 
-```
-[orientation sentence]
-
---- thread_label ---
-[why_care text]
-
-[ANCHOR | modelName | claimLabel]
-[passage text]
-
-[SUPPORT | modelName | claimLabel]
-[passage text]
-
---- next_thread_label ---
-...
-```
-
-Walks threads in `thread_order`, resolves each item ID, formats with role + model + claim labels.
-
----
-
-**Evidence Substrate Assembly:**
-
-**`buildEvidenceSubstrate(artifact, mappingText, citationSourceOrder): string`**
-
-Main API: Combines editorial threads + mapping response into a text substrate for singularity.
-
-**Output sections:**
-
-1. **EDITORIAL THREADS** (if EditorialAST present + artifact has shadow data)
-   ```
-   === EDITORIAL THREADS ===
-   [formatted editorial threads]
-   ```
-
-2. **MAPPING RESPONSE** (if mappingText provided)
-   ```
-   === MAPPING RESPONSE ===
-   [raw mapping LLM output]
-   ```
-
-Returns concatenated sections or empty string if no content.
-
----
+The function tolerates `artifact = null` and can still return a mapping-only substrate.
 
 ## position-brief.ts
 
-**Spatial Arrangement of Claims for Concierge Context**
+Builds a spatial text arrangement of claims for concierge context.
 
-Constructs a geometric brief showing claims arranged by support ratio, with tensions visualized side-by-side and buckets separated by dividers.
+Exports:
 
-**Philosophy:**
+- `buildPositionBriefFromClaims(claims)`
+- `buildPositionBrief(analysis)`
 
-- Edges describe the problem (logical relationships)
-- Support counts describe the models (voting)
-- Transmit geometry (arrangement), not hierarchy or rankings
-- Concierge interprets spatial arrangement in context of user's question
+### Support-Ratio Ordering
 
-Concierge sees: side-by-side boxes (tensions), dividers (buckets). Does NOT see: rankings, percentages, shape names.
+`buildPositionBrief` expects `StructuralAnalysis` with `claimsWithLeverage` and `edges`.
 
-**Utility Functions:**
+Before sorting claims by support ratio it calls:
 
-- **`shuffle(array): T[]`** — Fisher-Yates shuffle
-- **`wrapText(text, width): string[]`** — Wrap lines to specified width
-- **`formatSideBySide(a, b): string`** — Format two claims in box format with box-drawing characters (implies alternatives/tensions)
+```ts
+assertMeasurementConsumer('supportRatio', 'synthesis', 'position brief claim ordering')
+```
 
-**Bucket-Anchor Algorithm:**
+This records that support ratio is being consumed by synthesis logic.
 
-**`buildPositionBrief(analysis): string`**
+### Bucket-Anchor Algorithm
 
-Main entry point.
+Behavior:
 
-**Input:** `StructuralAnalysis` — claimsWithLeverage[], edges[]
+- Empty claim list returns an empty string.
+- Claims are sorted by descending `supportRatio`.
+- Top half becomes `mainstream`.
+- Bottom half becomes `anchors`.
+- Each anchor starts a bucket.
+- Mainstream claims with an edge to an anchor go into that anchor's bucket.
+- Unassigned mainstream claims are distributed round-robin across buckets.
+- Bucket order is randomized with Fisher-Yates.
 
-**Algorithm:**
+Within each bucket:
 
-1. **Sort by support** — Descending (highest support first)
-2. **Split at midpoint**
-   - mid = floor(length / 2)
-   - mainstream = top half (higher support)
-   - anchors = bottom half (lower support, outliers)
-   - If length=1: mainstream=[], anchors=[claim]
-3. **Create buckets** — One bucket per anchor
-4. **Distribute mainstream claims**
-   - For each mainstream: find edge to any anchor → assign to that bucket
-   - Unassigned: distribute round-robin
-5. **Randomize bucket order** — Shuffle buckets (no ranking conveyed)
-6. **Assemble brief**
-   - Per bucket:
-     - Anchor text (first)
-     - Tension pairs (side-by-side boxes) from conflict/tradeoff edges
-     - Remaining unpaired claims (randomized)
-     - Divider between buckets (`───`)
+- Anchor text appears first.
+- Conflict/tradeoff pairs among bucket mainstream claims are rendered side by side.
+- Remaining mainstream claims are shuffled and appended.
+- Buckets are separated by a visual divider.
 
-**Output:** Text with boxes, dividers, no labels or shape names.
+`buildPositionBriefFromClaims` wraps a plain claim array in a minimal analysis-like object with no edges and delegates to `buildPositionBrief`.
 
-**Variant:**
+### Non-Determinism
 
-**`buildPositionBriefFromClaims(claims): string`**
+`shuffle` uses `Math.random()`, so position brief output order is intentionally non-deterministic.
 
-Wrapper: builds minimal StructuralAnalysis-like object from claims[], calls buildPositionBrief.
+## Integration Notes
 
----
+- `editorial-mapper` expects a `CorpusTree` and claimed statement IDs, not the older density/routing artifacts.
+- `parseEditorialOutput` produces surfaced unclaimed synthetic IDs that `evidence-substrate` later resolves through `artifact.editorialAST.surfacedUnclaimed`.
+- `evidence-substrate` depends on mixed provenance canonical statement IDs when resolving claim text, but gracefully falls back to claim text.
+- `buildConciergePrompt` simply embeds the evidence substrate; it does not inspect or validate the artifact itself.
+- There is no local `index.ts` barrel in `src/concierge-service`.
 
-## Integration with Broader System
+## Load-Bearing Invariants
 
-**Upstream (consumes):**
-
-- **Provenance Pipeline** → enrichedClaims, edges, conflict validation
-- **Passage Routing** → claimDensityResult, passageRoutingResult, landscape positions
-- **Statement Classification** → statementClassification.unclaimedGroups
-- **Shadow Extraction** → paragraphs, statements, full text
-- **Semantic Mapper** → mapping response, claims, edges
-- **Structural Analysis** → graph topology, cascade risks, structural patterns
-
-**Downstream (consumed by):**
-
-- **Singularity Model** → receives concierge prompt + evidence substrate
-- **UI Editorial Display** → renderEditorialAST (threads arranged in accordion/tabs)
-- **Turn Finalization** → evidence substrate persisted in aiTurn context
-
-**Key Relationships:**
-
-- **Editorial Mapper** → outputs instruction prompt for editorial LLM
-- **Editorial Parser** → validates editorial LLM output, drops hallucinated IDs
-- **Evidence Substrate** → resolves editorial item IDs to actual text (bidirectional with UI's usePassageResolver)
-- **Position Brief** → spatial arrangement (no-label, geometric) sent to concierge alongside singularity prompt
-
----
-
-## Key Design Principles
-
-**No Text Generation:** Editorial mapper arranges pre-extracted passages; singularity model fills the final answer (no hallucinated citations).
-
-**Validation-First:** All editorial output validated before downstream use; hallucinated passage IDs logged and dropped (graceful degradation).
-
-
-**Spatial Geometry:** Position brief uses visual arrangement (boxes, dividers, randomization) to convey tensions and structure without explicit rankings or labels.
-
-**Role-Driven Assembly:** Passages tagged with roles (anchor, support, context, reframe, alternative) to guide editorial arrangement and reading flow.
-
-**Citation Source Order:** Maps modelIndex → provider display name for editorial presentation (who said what).
-
-**Continuity Metadata:** Passage continuity (prev/next) carried through editorial arrangement for thread coherence.
-
-**Graceful Degradation:** All steps wrapped in validation; missing data → empty sections, not crashes.
-
----
-
-## Summary
-
-**Concierge Service Architecture:**
-
-The concierge-service module orchestrates **final synthesis** for the singularity (editorial) model through four coordinated stages:
-
-1. **Editorial Mapper** (editorial-mapper.ts) — Passage indexing, editorial prompting, AST parsing
-2. **Evidence Substrate** (evidence-substrate.ts) — Text resolution, editorial formatting, combined substrate assembly
-3. **Position Brief** (position-brief.ts) — Spatial claim arrangement via bucket-anchor algorithm
-
-**Key Properties:**
-
-- **No hallucination risk** — Editorial LLM only arranges; singularity LLM answers (bidirectional validation)
-- **Spatial over hierarchical** — Position brief conveys tensions geometrically, not rankings
-- **Multi-turn coherent** — Handoff protocol threads constraints, decisions, preferences across turns
-- **Validation-focused** — All editorial output validated; graceful degradation on missing/malformed data
-- **Source traceable** — Every passage tagged with model name, claim, role, routing metrics
-
-**Entry Points:**
-
-- **Editorial arrangement:** `buildEditorialPrompt(...)` → `parseEditorialOutput(...)`
-- **Evidence substrate:** `buildEvidenceSubstrate(artifact, mappingText, citationSourceOrder)`
-- **Position brief:** `buildPositionBrief(analysis)`
-- **Concierge prompt:** `buildConciergePrompt(userMessage, options?)`
-- **Multi-turn (V2):** `buildTurn2Message(...)`, `buildTurn3PlusMessage(...)`
-
-**File Checklist:**
-
-- editorial-mapper.ts — passage indexing, editorial prompting, AST parsing
-- evidence-substrate.ts — text resolution, editorial formatting, substrate assembly
-- position-brief.ts — bucket-anchor algorithm, spatial arrangement
-- ConciergeService.test.ts — unit tests
+- Editorial mapper arranges evidence; it should not invent final answer prose.
+- Claim IDs must come from the claim inventory and appear at most once in parsed output.
+- Surfaced unclaimed text is selected by statement ID and remains separate from claim assignment.
+- Parser recovery should preserve at least one valid thread when possible instead of failing on every recoverable issue.
+- Evidence substrate must skip unresolved items instead of throwing, because incomplete artifacts should degrade to whatever evidence is available.

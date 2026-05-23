@@ -4,7 +4,7 @@
 
 > 0 routes | 0 models | 83 components | 125 lib files | 6 env vars | 4 middleware | 0% test coverage
 > **Token savings:** this file is ~11,300 tokens. Without it, AI exploration would cost ~70,400 tokens. **Saves ~59,100 tokens per conversation.**
-> **Last scanned:** 2026-05-11 10:47 — re-run after significant changes
+> **Last scanned:** 2026-05-23 16:20 — re-run after significant changes
 
 ---
 
@@ -149,7 +149,14 @@
   - function getScopeDenominator: (table, scope, mode) => number | null
   - interface ScopeRef
   - type ScopeDenominatorMode
-- `shared\text-prep.ts` — function structuredTruncate: (text, maxChars) => string, function stripInlineMarkdown: (text) => string
+- `shared\text-prep.ts`
+  - function structuredTruncate: (text, maxChars) => string
+  - function stripInlineMarkdown: (text) => string
+  - function cleanTextForProcessing: (raw) => string
+  - function prepareForEmbedding: (kind, text, modelId) => string
+  - const TEXT_PREP_VERSION
+  - const EMBEDDING_BUDGET_QUERY
+  - _...4 more_
 - `shared\think-utils.ts`
   - function computeThinkFlag: ({...}, input, inputFlags }) => boolean
   - interface ComputeThinkFlagArgs
@@ -170,10 +177,7 @@
   - interface ProbeSession
   - _...6 more_
 - `src\clustering\corpus-search.ts` — function searchCorpus: (queryEmbedding, paragraphEmbeddings, Float32Array>, paragraphMeta, maxResults) => CorpusSearchHit[], interface CorpusSearchHit
-- `src\clustering\distance.ts`
-  - function getCosineSimilarityDimensionMismatchCount: () => number
-  - function resetCosineSimilarityDimensionMismatchCount: () => void
-  - function cosineSimilarity: (a, b) => number
+- `src\clustering\distance.ts` — function cosineSimilarity: (a, b) => number, function cosineSimilarityRaw: (a, b) => number
 - `src\clustering\embeddings.ts`
   - function cleanupPendingEmbeddingsBuffers: () => Promise<void>
   - function generateEmbeddings: (paragraphs, shadowStatements, config) => Promise<EmbeddingResult>
@@ -587,8 +591,9 @@
 - `ui\services\extension-api.ts` — imported by **16** files
 - `ui\config\constants.ts` — imported by **16** files
 - `shared\messaging.ts` — imported by **14** files
+- `src\clustering\distance.ts` — imported by **12** files
+- `src\shadow\shadow-extractor.ts` — imported by **11** files
 - `src\shadow\shadow-paragraph-projector.ts` — imported by **11** files
-- `src\shadow\shadow-extractor.ts` — imported by **10** files
 - `shared\types\contract.ts` — imported by **9** files
 - `src\geometry\types.ts` — imported by **9** files
 - `src\geometry\annotate.ts` — imported by **8** files
@@ -597,12 +602,11 @@
 - `src\shadow\statement-types.ts` — imported by **8** files
 - `ui\utils\provider-helpers.ts` — imported by **8** files
 - `ui\shared\CopyButton.tsx` — imported by **8** files
+- `shared\text-prep.ts` — imported by **7** files
 - `shared\types\provider.ts` — imported by **7** files
-- `src\clustering\distance.ts` — imported by **7** files
 - `src\errors\handler.ts` — imported by **7** files
 - `shared\types\corpus-tree.ts` — imported by **6** files
 - `src\concierge-service\editorial-mapper.ts` — imported by **6** files
-- `shared\citation-utils.ts` — imported by **6** files
 
 ## Import Map (who imports what)
 
@@ -610,19 +614,19 @@
 - `ui\services\extension-api.ts` ← `ui\App.tsx`, `ui\chat\ChatInput.tsx`, `ui\hooks\chat\useChat.ts`, `ui\hooks\chat\usePortMessageHandler.ts`, `ui\hooks\chat\useRoundActions.ts` +11 more
 - `ui\config\constants.ts` ← `ui\chat\ChatInput.tsx`, `ui\chat\CouncilOrbs.tsx`, `ui\chat\CouncilOrbsVertical.tsx`, `ui\chat\SingularityOutputView.tsx`, `ui\chat\TurnOutputRouter.tsx` +11 more
 - `shared\messaging.ts` ← `src\execution\io\context-manager.ts`, `src\execution\io\context-resolver.ts`, `src\execution\io\turn-emitter.ts`, `src\execution\pipeline\mapping-phase.ts`, `src\execution\pipeline\recompute-handler.ts` +9 more
+- `src\clustering\distance.ts` ← `src\clustering\corpus-search.ts`, `src\clustering\distance.test.ts`, `src\clustering\index.ts`, `src\geometry\algorithms\gap-regionalization.ts`, `src\geometry\annotate.ts` +7 more
+- `src\shadow\shadow-extractor.ts` ← `shared\corpus-utils.ts`, `src\clustering\embeddings.ts`, `src\execution\utils\geometry-runner.ts`, `src\geometry\annotate.ts`, `src\geometry\engine.ts` +6 more
 - `src\shadow\shadow-paragraph-projector.ts` ← `shared\corpus-utils.ts`, `src\clustering\embeddings.ts`, `src\execution\utils\geometry-runner.ts`, `src\geometry\annotate.ts`, `src\geometry\engine.ts` +6 more
-- `src\shadow\shadow-extractor.ts` ← `shared\corpus-utils.ts`, `src\clustering\embeddings.ts`, `src\execution\utils\geometry-runner.ts`, `src\geometry\annotate.ts`, `src\geometry\engine.ts` +5 more
 - `shared\types\contract.ts` ← `shared\types\index.ts`, `shared\types\turns.ts`, `src\execution\io\context-manager.ts`, `src\execution\io\context-resolver.ts`, `src\execution\pipeline\singularity-phase.ts` +4 more
 - `src\geometry\types.ts` ← `src\execution\utils\geometry-runner.ts`, `src\geometry\algorithms\basin-inversion-bayesian.ts`, `src\geometry\annotate.ts`, `src\geometry\engine.ts`, `src\geometry\index.ts` +4 more
 - `src\geometry\annotate.ts` ← `src\execution\deterministic-pipeline.h1.test.ts`, `src\execution\deterministic-pipeline.ts`, `src\execution\deterministic-pipeline.ts`, `src\execution\utils\geometry-runner.ts`, `src\geometry\engine.ts` +3 more
-- `src\shadow\index.ts` ← `src\execution\deterministic-pipeline.ts`, `src\execution\deterministic-pipeline.ts`, `src\execution\pipeline\mapping-phase.ts`, `src\execution\pipeline\recompute-handler.ts`, `src\shadow\test.ts` +3 more
 
 ---
 
 # Test Coverage
 
 > **0%** of routes and models are covered by tests
-> 31 test files found
+> 32 test files found
 
 ---
 

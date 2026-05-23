@@ -376,11 +376,10 @@ async function generateEmbeddings(
     const maybeDims = outputs?.dims || outputs?.shape;
     if (Array.isArray(maybeDims) && Number.isFinite(maybeDims[1])) {
       const inferred = Number(maybeDims[1]);
-      if (inferred > 0 && inferred !== dims && outIndex === 0) {
-        dims = normalizeDimensions(inferred, expectedDims);
-        if (texts.length * dims > MAX_OUTPUT_FLOATS) {
-          throw new Error('Embedding request too large');
-        }
+      if (inferred > 0 && inferred !== dims) {
+        throw new Error(
+          `Embedding dimension mismatch: model produced ${inferred} dims, config requested ${dims} dims for modelId ${modelId}`
+        );
       }
     }
 

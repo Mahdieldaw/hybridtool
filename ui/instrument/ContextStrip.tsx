@@ -183,7 +183,7 @@ export function ContextStrip({ artifact, className }: ContextStripProps) {
     let qValues: number[] = [];
     if (queryScores && typeof queryScores === 'object') {
       qValues = Object.values(queryScores)
-        .map((v: any) => v?.querySimilarity)
+        .map((v: any) => v?.statementQuerySimilarity)
         .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
       if (qValues.length >= 2) {
         const sorted = [...qValues].sort((a, b) => a - b);

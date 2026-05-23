@@ -51,7 +51,14 @@
   - function getScopeDenominator: (table, scope, mode) => number | null
   - interface ScopeRef
   - type ScopeDenominatorMode
-- `shared\text-prep.ts` — function structuredTruncate: (text, maxChars) => string, function stripInlineMarkdown: (text) => string
+- `shared\text-prep.ts`
+  - function structuredTruncate: (text, maxChars) => string
+  - function stripInlineMarkdown: (text) => string
+  - function cleanTextForProcessing: (raw) => string
+  - function prepareForEmbedding: (kind, text, modelId) => string
+  - const TEXT_PREP_VERSION
+  - const EMBEDDING_BUDGET_QUERY
+  - _...4 more_
 - `shared\think-utils.ts`
   - function computeThinkFlag: ({...}, input, inputFlags }) => boolean
   - interface ComputeThinkFlagArgs
@@ -72,10 +79,7 @@
   - interface ProbeSession
   - _...6 more_
 - `src\clustering\corpus-search.ts` — function searchCorpus: (queryEmbedding, paragraphEmbeddings, Float32Array>, paragraphMeta, maxResults) => CorpusSearchHit[], interface CorpusSearchHit
-- `src\clustering\distance.ts`
-  - function getCosineSimilarityDimensionMismatchCount: () => number
-  - function resetCosineSimilarityDimensionMismatchCount: () => void
-  - function cosineSimilarity: (a, b) => number
+- `src\clustering\distance.ts` — function cosineSimilarity: (a, b) => number, function cosineSimilarityRaw: (a, b) => number
 - `src\clustering\embeddings.ts`
   - function cleanupPendingEmbeddingsBuffers: () => Promise<void>
   - function generateEmbeddings: (paragraphs, shadowStatements, config) => Promise<EmbeddingResult>

@@ -6,11 +6,7 @@
 export { type EmbeddingConfig, type EmbeddingModelEntry, DEFAULT_CONFIG, EMBEDDING_MODELS, getConfigForModel } from './config';
 
 // Similarity utilities
-export {
-  cosineSimilarity,
-  getCosineSimilarityDimensionMismatchCount,
-  resetCosineSimilarityDimensionMismatchCount,
-} from './distance';
+export { cosineSimilarity } from './distance';
 
 // Embedding service
 export {

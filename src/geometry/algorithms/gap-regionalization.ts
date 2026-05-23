@@ -30,17 +30,7 @@ export interface GapRegionalizationMeta {
   reciprocalEdgeCount: number;
 }
 
-function cosineSimilarity(a: Float32Array | number[], b: Float32Array | number[]): number {
-  let dot = 0,
-    normA = 0,
-    normB = 0;
-  for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-    normA += a[i] * a[i];
-    normB += b[i] * b[i];
-  }
-  return normA === 0 || normB === 0 ? 0 : dot / (Math.sqrt(normA) * Math.sqrt(normB));
-}
+import { cosineSimilarityRaw } from '../../clustering/distance';
 
 function meanAndStddev(values: number[]): { mu: number; sigma: number } {
   if (values.length === 0) return { mu: 0, sigma: 0 };
@@ -95,7 +85,7 @@ export function computeGapRegionalization(
   }
   for (let i = 0; i < N; i++) {
     for (let j = i + 1; j < N; j++) {
-      const sim = cosineSimilarity(nodes[i].embedding, nodes[j].embedding);
+      const sim = cosineSimilarityRaw(nodes[i].embedding, nodes[j].embedding);
       simMatrix.get(String(nodes[i].id))!.set(String(nodes[j].id), sim);
       simMatrix.get(String(nodes[j].id))!.set(String(nodes[i].id), sim);
     }

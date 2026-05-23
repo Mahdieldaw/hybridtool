@@ -39,11 +39,10 @@ import { persistenceMonitor } from './persistence/persistence-monitor.js';
 import { unpackEmbeddingMap, packEmbeddingMap } from './persistence/embedding-codec.js';
 import {
   generateTextEmbeddings,
-  structuredTruncate,
   generateStatementEmbeddings,
   generateEmbeddings,
-  stripInlineMarkdown,
 } from './clustering/index.js';
+import { prepareForEmbedding, TEXT_PREP_VERSION } from '../shared/text-prep.js';
 import { getConfigForModel } from './clustering/config.js';
 import { searchCorpus } from './clustering/corpus-search.js';
 import { canonicalCitationOrder, buildCitationSourceOrder } from '../shared/provider-config.js';
@@ -932,6 +931,29 @@ async function handleUnifiedMessage(
         });
         return true;
 
+      // Explicit, user-intent editorial generation. Runs the regenerate
+      // pipeline with generateEditorial=true so the editorial AST is
+      // generated and persisted. Distinct from REGENERATE_EMBEDDINGS,
+      // which never auto-runs the editorial.
+      case 'GENERATE_EDITORIAL':
+        (async () => {
+          const payload = message.payload as { aiTurnId?: string; providerId?: string; embeddingModelId?: string } | undefined;
+          const { aiTurnId, providerId, embeddingModelId } = payload ?? {};
+          if (!aiTurnId || !providerId) {
+            sendResponse({ success: false, error: 'Missing aiTurnId or providerId' });
+            return;
+          }
+          const result = await doRegenerateEmbeddings(aiTurnId, providerId, sm, embeddingModelId, {
+            broadcast: true,
+            generateEditorial: true,
+          });
+          sendResponse(result);
+        })().catch((e) => {
+          logInfraError('GenerateEditorial: Failed', e);
+          sendResponse({ success: false, error: getErrorMessage(e) });
+        });
+        return true;
+
       case 'GET_PARAGRAPH_EMBEDDINGS_RECORD':
         (async () => {
           const payload = message.payload as { aiTurnId?: string } | undefined;
@@ -1215,11 +1237,8 @@ async function handleUnifiedMessage(
           // Embed the query using the same model that was used for the corpus
           const corpusModelId = (geoRecord?.meta as Record<string, unknown> | undefined)?.embeddingModelId as string || 'bge-base-en-v1.5';
           const corpusEmbeddingConfig = getConfigForModel(corpusModelId);
-          const truncated = structuredTruncate(queryText.trim(), 1200);
-          const prefixed = truncated.toLowerCase().startsWith('represent this sentence')
-            ? truncated
-            : `Represent this sentence for searching relevant passages: ${truncated}`;
-          const queryBatch = await generateTextEmbeddings([prefixed], corpusEmbeddingConfig);
+          const preparedQuery = prepareForEmbedding('query', queryText.trim(), corpusModelId);
+          const queryBatch = await generateTextEmbeddings([preparedQuery], corpusEmbeddingConfig);
           const queryEmbedding = (queryBatch.embeddings as Map<string, Float32Array>).get('0');
           if (!queryEmbedding) {
             sendResponse({ success: false, error: 'Query embedding failed' });
@@ -1646,7 +1665,7 @@ function doRegenerateEmbeddings(
   providerId: string,
   sm: SessionManager,
   requestedModelId?: string,
-  options: { broadcast: boolean } = { broadcast: true }
+  options: { broadcast: boolean; generateEditorial?: boolean } = { broadcast: true }
 ): Promise<RegenerateResult> {
   const resolvedModelId = requestedModelId || 'bge-base-en-v1.5';
   const cacheKey = `${aiTurnId}::${String(providerId || '')
@@ -1804,9 +1823,29 @@ function doRegenerateEmbeddings(
         embeddingVersion?: number;
         dimensions?: number;
         paragraphCount?: number;
+        textPrepVersion?: number;
+        sourceHash?: string;
       };
     };
     let geoRecord = await sm.loadEmbeddings(aiTurnId) as GeoRecord | null;
+
+    // Compute stable hash over ordered cleaned source strings (post-prepareForEmbedding inputs)
+    // djb2-XOR style matching the claimsHash pattern used below.
+    const computeSourceHash = (inputs: string[]): string => {
+      let h = 5381;
+      for (const s of inputs) {
+        for (let i = 0; i < s.length; i++) {
+          h = ((h << 5) + h) ^ s.charCodeAt(i);
+        }
+        h = ((h << 5) + h) ^ 0x1e; // record separator
+      }
+      return (h >>> 0).toString(16);
+    };
+
+    // Source hash over cleanText of all statements (the inputs that get embedded)
+    const currentSourceHash = computeSourceHash(
+      shadowStatements.map((s) => s.cleanText)
+    );
 
     // Check if cached embeddings match current shadow extraction
     const cachedStmtIds = new Set(geoRecord?.meta?.statementIndex || []);
@@ -1823,13 +1862,20 @@ function doRegenerateEmbeddings(
 
     const cachedModelId = geoRecord?.meta?.embeddingModelId || 'bge-base-en-v1.5';
     const modelMismatch = cachedModelId !== resolvedModelId;
+    const dimsMismatch = geoRecord?.meta?.dimensions !== undefined && geoRecord.meta.dimensions !== dims;
+    const textPrepMismatch = geoRecord?.meta?.textPrepVersion !== TEXT_PREP_VERSION;
+    const sourceHashMismatch = geoRecord?.meta?.sourceHash !== undefined &&
+      geoRecord.meta.sourceHash !== currentSourceHash;
 
-    if (stmtIdMismatch || paraIdMismatch || modelMismatch) {
+    if (stmtIdMismatch || paraIdMismatch || modelMismatch || dimsMismatch || textPrepMismatch || sourceHashMismatch) {
       console.log(
         `[Regenerate] Embedding cache stale:`,
         stmtIdMismatch ? `stmts ${cachedStmtIds.size}→${currentStmtIds.size}` : '',
         paraIdMismatch ? `paras ${cachedParaIds.size}→${currentParaIds.size}` : '',
-        modelMismatch ? `model ${cachedModelId}→${resolvedModelId}` : ''
+        modelMismatch ? `model ${cachedModelId}→${resolvedModelId}` : '',
+        dimsMismatch ? `dims ${geoRecord?.meta?.dimensions}→${dims}` : '',
+        textPrepMismatch ? `textPrepVersion ${geoRecord?.meta?.textPrepVersion}→${TEXT_PREP_VERSION}` : '',
+        sourceHashMismatch ? `sourceHash changed` : ''
       );
     }
 
@@ -1840,7 +1886,10 @@ function doRegenerateEmbeddings(
       geoRecord.meta?.embeddingVersion !== 2 ||
       stmtIdMismatch ||
       paraIdMismatch ||
-      modelMismatch;
+      modelMismatch ||
+      dimsMismatch ||
+      textPrepMismatch ||
+      sourceHashMismatch;
 
     if (needsRegeneration) {
       const stmtResult = await generateStatementEmbeddings(shadowStatements, embeddingConfig);
@@ -1852,14 +1901,9 @@ function doRegenerateEmbeddings(
 
       let queryEmbedding: Float32Array | null = null;
       if (queryText) {
-        const cleaned = stripInlineMarkdown(String(queryText)).trim();
-        const truncated = structuredTruncate(cleaned, 1740);
-        const prefixed =
-          truncated && !truncated.toLowerCase().startsWith('represent this sentence')
-            ? `Represent this sentence for searching relevant passages: ${truncated}`
-            : truncated;
-        if (prefixed) {
-          const batch = await generateTextEmbeddings([prefixed], embeddingConfig);
+        const preparedQuery = prepareForEmbedding('query', String(queryText), resolvedModelId);
+        if (preparedQuery) {
+          const batch = await generateTextEmbeddings([preparedQuery], embeddingConfig);
           queryEmbedding = (batch.embeddings as Map<string, Float32Array>).get('0') || null;
         }
       }
@@ -1886,6 +1930,8 @@ function doRegenerateEmbeddings(
           statementIndex: packedStatements.index,
           paragraphIndex: packedParagraphs.index,
           embeddingVersion: 2,
+          textPrepVersion: TEXT_PREP_VERSION,
+          sourceHash: currentSourceHash,
           timestamp: Date.now(),
         },
       });
@@ -1960,13 +2006,21 @@ function doRegenerateEmbeddings(
 
     if (claimEmbeddings && claimEmbeddings.size > 0) {
       const packedClaims = packEmbeddingMap(claimEmbeddings, dims);
+      // Claim sourceHash: hash over the prepared claim text inputs
+      const claimSourceHash = computeSourceHash(
+        parsedClaims.map((c) => `${String(c?.label || '')}. ${String(c?.text || '')}`)
+      );
       await sm.persistClaimEmbeddings(aiTurnId, providerId, {
         claimEmbeddings: packedClaims.buffer,
         meta: {
+          embeddingModelId: resolvedModelId,
           dimensions: dims,
           claimCount: packedClaims.index.length,
           claimIndex: packedClaims.index,
           claimsHash,
+          textPrepVersion: TEXT_PREP_VERSION,
+          sourceHash: claimSourceHash,
+          embeddingVersion: 2,
           timestamp: Date.now(),
         },
       });
@@ -2041,7 +2095,9 @@ function doRegenerateEmbeddings(
     }
 
     // ── Generate editorial AST if not restored from persistence ──────
-    if (!cognitiveArtifact.editorialAST && mapperArtifact.corpus) {
+    // Only runs when explicitly requested (e.g. user-triggered regen).
+    // Reopening an old turn no longer auto-generates the editorial.
+    if (options.generateEditorial && !cognitiveArtifact.editorialAST && mapperArtifact.corpus) {
       try {
         const orchestrator = services.get('orchestrator') as FaultTolerantOrchestrator | undefined;
         if (orchestrator) {
@@ -2123,27 +2179,24 @@ function doRegenerateEmbeddings(
                 `[Regenerate] Editorial generated: ${(parsed.ast as { threads: unknown[] }).threads.length} thread(s)`
               );
 
-              // Persist so future regens don't need another LLM call
-              if (smAdapter) {
-                try {
-                  const now = Date.now();
-                  await smAdapter.put('provider_responses', {
-                    id: `pr-${aiTurnId}-${providerId}-editorial-0-${now}`,
-                    sessionId: responsesForTurn[0]?.sessionId || '',
-                    aiTurnId,
-                    providerId,
-                    responseType: 'editorial',
-                    responseIndex: 0,
+              // Persist so future regens don't need another LLM call.
+              // Use upsertProviderResponse so the existing row at this compound
+              // key is overwritten instead of colliding with byCompoundKey.
+              try {
+                await sm.upsertProviderResponse(
+                  (responsesForTurn[0]?.sessionId as string) || '',
+                  aiTurnId,
+                  providerId,
+                  'editorial',
+                  0,
+                  {
                     text: editorialResult.text,
                     status: 'completed',
-                    meta: (editorialResult.meta as Record<string, unknown>) || {},
-                    createdAt: now,
-                    updatedAt: now,
-                    completedAt: now,
-                  });
-                } catch (persistErr) {
-                  console.warn('[Regenerate] Failed to persist editorial response:', persistErr);
-                }
+                    meta: editorialResult.meta,
+                  }
+                );
+              } catch (persistErr) {
+                console.warn('[Regenerate] Failed to persist editorial response:', persistErr);
               }
             } else {
               console.warn('[Regenerate] Editorial parse failed:', parsed.errors);

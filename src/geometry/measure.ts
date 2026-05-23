@@ -29,6 +29,7 @@ import type {
   ExtendedSimilarityStats,
 } from './types';
 import { computeUmapLayout } from './layout';
+import { cosineSimilarity } from '../clustering/distance';
 
 export type { MeasuredSubstrate, SubstrateHealth } from './types';
 export { isDegenerate } from './types';
@@ -47,15 +48,6 @@ const QUANTIZATION = 1e6;
 
 export function quantize(value: number): number {
   return Math.round(value * QUANTIZATION) / QUANTIZATION;
-}
-
-function cosineSimilarity(a: Float32Array, b: Float32Array): number {
-  let dot = 0;
-  const len = Math.min(a.length, b.length);
-  for (let i = 0; i < len; i++) {
-    dot += a[i] * b[i];
-  }
-  return dot;
 }
 
 export function computeExtendedStatsFromArray(allSims: number[]): ExtendedSimilarityStats {

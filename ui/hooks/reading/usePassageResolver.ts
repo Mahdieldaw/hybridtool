@@ -94,7 +94,8 @@ export function usePassageResolver(
       if (surfaced) {
         const texts: string[] = [];
         const modelIndices = new Set<number>();
-        for (const sid of surfaced.statementIds) {
+        const sids = Array.isArray(surfaced.statementIds) ? surfaced.statementIds : [];
+        for (const sid of sids) {
           const t = statementTexts.get(sid);
           if (t) texts.push(t);
           const mi = statementModelIndex.get(sid);

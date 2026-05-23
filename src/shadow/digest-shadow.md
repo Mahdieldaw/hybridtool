@@ -1,364 +1,266 @@
-# shadow — file digest (statement extraction and classification)
+# shadow - file digest
 
----
+This digest covers the source files in `src/shadow`. Test files and generated dump-style digest files are intentionally excluded.
 
-## StatementTypes.ts
+## Role In The System
 
-Stance and signal classification for mechanical statement extraction.
+`shadow` mechanically extracts statement-level structure from model responses. It does not call LLMs and does not use embeddings. It converts raw model text into `ShadowStatement` records, classifies each statement by stance, attaches relationship signals, filters obvious non-claims, and projects statements back into paragraph-level summaries for downstream geometry, provenance, and corpus work.
 
-**Stances (7 types):**
+## Data Flow
 
-Organized as three positive/negative pairs plus one fallback:
+```text
+Model response text
+  -> split markdown tables from prose
+  -> split prose into paragraph/list/sentence candidates
+  -> clean candidate text for classification
+  -> discard non-substantive candidates
+  -> classify stance by regex evidence
+  -> apply hard/soft exclusion rules
+  -> detect sequence/tension/conditional signals
+  -> emit ShadowStatement records with source location
+  -> group statements by model + paragraph
+  -> emit ShadowParagraph records
+```
 
-- `prescriptive` / `cautionary` — Action direction: do vs don't
-- `prerequisite` / `dependent` — Temporal order: before vs after
-- `assertive` / `uncertain` — Certainty level: is vs might
-- `unclassified` — Fallback for low-confidence cases (embedding failures or no reliable pattern match)
+## statement-types.ts
 
-**Priority Order (`STANCE_PRIORITY`):**
+Defines stance taxonomy, regex evidence, signal regexes, and stance classification helpers.
 
-Ranking highest-to-lowest: prerequisite (hard order) → dependent → cautionary (risk) → prescriptive (action) → uncertain (hedge) → assertive (default) → unclassified (fallback).
+### Stances
 
-Used for tiebreaking when multiple patterns match in the same statement.
+`Stance` has seven values:
 
-**`STANCE_PATTERNS` — Pattern Library**
+- `prescriptive`: action/recommendation language.
+- `cautionary`: warning/risk/avoidance language.
+- `prerequisite`: before/first/requires/enables language.
+- `dependent`: after/once/downstream language.
+- `assertive`: factual/default claim language.
+- `uncertain`: hedged/contingent/unclear language.
+- `unclassified`: reserved fallback value.
 
-Each stance maps to a RegExp array (word/phrase signatures):
+`STANCE_PRIORITY` orders stances from strongest structural priority to lowest fallback:
 
-- **cautionary**: don't, avoid, never, risk, danger, warning, pitfall, trap, mistake, error, problem with, watch out, beware, should not
-- **prerequisite**: before, first, prior to, requires, precondition, foundation for, groundwork, enables, unblocks, allows you to, initially
-- **dependent**: after, once, then you can, following, subsequent, only after, when done, downstream
-- **prescriptive**: should, must, ought to, need to, ensure, make sure, always, required, essential, critical, imperative, recommend, suggest, advise, use, apply, consider, implement
-- **uncertain**: might, may, could, possibly, perhaps, maybe, unclear, unknown, uncertain, depends, not sure, hard to say, in some cases
-- **assertive**: works, performs, provides, offers, includes, exists, contains, supports, is essential/critical, demonstrates/proves/confirms
+```text
+prerequisite -> dependent -> cautionary -> prescriptive -> uncertain -> assertive -> unclassified
+```
 
-**`SIGNAL_PATTERNS` — Relationship Markers**
+Higher priority wins when competing stances have equal evidence.
 
-Independent of stance; detect three boolean signals:
+### Pattern Sets
 
-- **sequence**: before, after, first, then, next, finally, once, requires, depends on, prior to, subsequent, following, enables, unblocks, step N, phase N
-- **tension**: but, however, although, though, despite, nevertheless, yet, instead, rather than, on the other hand, in contrast, conversely, versus, vs, or, trade-off, balance, competing, conflicts with
-- **conditional**: if, when, unless, assuming, provided that, given that, in case, contingent on, subject to, depending on, for this/that/these case, in some/certain/specific cases, only if, only when
+`STANCE_PATTERNS` maps each stance to regular expressions. These are inclusion signals, not final proof that a candidate should survive.
 
-**`classifyStance(text)` → `{ stance, confidence }`**
+`SIGNAL_PATTERNS` detects three independent booleans:
 
-Evidence-weighted majority wins:
+- `sequence`: ordering/dependency terms.
+- `tension`: contrast, conflict, tradeoff, or alternative terms.
+- `conditional`: if/when/unless/dependent-context terms.
 
-1. Count pattern matches for each stance
-2. Winner = stance with most matches; priority breaks ties
-3. Base confidence from pattern strength: 1 match = 0.65, 2 = 0.80, 3+ = 0.95
-4. Dominance multiplier: penalizes cross-stance contamination (winner_count / total_matches)
-5. Fallback: if no patterns match, return `assertive` with confidence 0.50
+Signals are orthogonal to stance. A statement can be assertive and still carry a tension signal, for example.
 
-**`detectSignals(text)` → `{ sequence, tension, conditional }`**
+### Functions
 
-Returns three boolean flags; any pattern match sets the flag true.
+`getStancePriority(stance)`
 
-**`getStancePriority(stance)` → number**
+- Converts priority-list position into a numeric score.
+- Unknown values return `0`.
 
-Converts stance to numeric priority (used for tiebreaking).
+`classifyStance(text)`
 
----
+- Counts regex matches for every stance.
+- If no stance pattern matches, returns `assertive` at confidence `0.5`.
+- Otherwise chooses the stance with the most matches, using priority as the tiebreaker.
+- Computes confidence from winner count and penalizes cross-stance contamination through `winnerCount / totalMatches`.
 
-## ExclusionRules.ts
+`detectSignals(text)`
 
-Two-pass filtering: **inclusion** (stance patterns) + **exclusion** (disqualifying patterns).
+- Returns `{ sequence, tension, conditional }`.
+- Each value is true if any regex in that signal family matches.
 
-**Severity Levels:**
+## exclusion-rules.ts
 
-- `hard` — instant disqualification (confidence = 0)
-- `soft` — confidence penalty (compound 0.7x per hit; multiple soft hits stack)
+Second-pass filtering after stance classification.
 
-**`EXCLUSION_RULES` — Rule Library**
+Exports:
 
-Organized by scope:
+- `ExclusionResult`
+- `ExclusionRule`
+- `EXCLUSION_RULES`
+- `isExcluded(text, stance, opts?)`
 
-**Universal (all stances):**
-- `question_mark` (hard): ends with '?'
-- `too_short` (hard): ≤15 characters
-- `meta_let_me` (hard): "let me", "let's", "I'll", "allow me to" (meta-framing)
-- `meta_note` (hard): "note that", "it's worth noting", "keep in mind" (meta-commentary)
-- `quoted_material` (hard): wrapped in quotes (10+ chars)
+### Rule Model
 
-**Prescriptive:**
-- `prescriptive_epistemic_should` (hard): "should be/have been clear/obvious/evident" (epistemic not prescriptive)
-- `prescriptive_conditional_should` (soft): "if ... should" (extract as conditional instead)
-- `prescriptive_hypothetical` (soft): "you/one could potentially/possibly" (suggestion not prescription)
-- `prescriptive_question_form` (hard): "should [you/we/i/they]...?" (question, not directive)
-- `prescriptive_rhetorical` (hard): "surely/certainly you can agree" (rhetorical appeal)
-- `prescriptive_past_tense` (soft): "should have been/done/made" (past counterfactual)
-- `prescriptive_attributed` (soft): "they/he/she say(s) ... should" (attributed, not asserted)
+Each rule has:
 
-**Cautionary:**
-- `cautionary_hypothetical` (soft): "might/could potentially cause/lead to" (hypothesis not definite warning)
-- `cautionary_past_reference` (hard): "should have avoided", "shouldn't have done" (past counterfactual)
-- `cautionary_rhetorical` (soft): "you wouldn't want to" (rhetorical framing)
-- `cautionary_generic` (soft): "be careful", "watch out" (too generic, lacks specific risk)
+- `id`
+- `appliesTo`
+- `pattern`
+- `reason`
+- `severity`: `hard` or `soft`
 
-**Prerequisite:**
-- `prereq_temporal_before` (hard): "long/just/shortly before", "the day before" (temporal narration, not dependency)
-- `prereq_before_meeting` (soft): "before the meeting/call/event" (temporal reference, not technical prerequisite)
-- `prereq_narrative_first` (hard): "first time/day/week/month/year/attempt" (narrative "first", not dependency)
-- `prereq_hypothetical` (soft): "if you were to... first/before" (hypothetical scenario)
+Hard rules reject a candidate outright. Soft rules multiply confidence by `0.7`; multiple soft matches compound.
 
-**Dependent:**
-- `dependent_simple_temporal` (soft): "after/following the meeting/call/lunch" (calendar event, not technical dependency)
-- `dependent_narrative_after` (hard): "after a long/short/brief while/time" (narrative time passage)
-- `dependent_once_upon` (hard): "once upon a time" (narrative framing)
-- `dependent_then_rhetorical` (hard): "then what/why/how/where/who" (rhetorical question)
+### Rule Families
 
-**Assertive:**
-- `assertive_narrative_was` (soft): "it/this/that was a great/good/bad/terrible" (narrative evaluation)
-- `assertive_metaphor` (soft): "is/are like a/an" (metaphorical comparison)
+Universal rules reject questions, very short strings, meta-framing, note-style meta-commentary, and quoted material.
 
-**Uncertain:**
-- `uncertain_rhetorical` (hard): "who knows", "god knows", "anyone's guess" (rhetorical, not substantive)
-- `uncertain_politeness` (hard): "might/may/could I ask/suggest/recommend" (politeness marker)
-- `uncertain_narrative` (soft): "might have been" (past speculation, not current uncertainty)
+Stance-specific rules catch false positives such as:
 
-**Special Case: List Items**
+- Epistemic or counterfactual `should` in prescriptive candidates.
+- Hypothetical/generic warnings in cautionary candidates.
+- Temporal narration mistaken for prerequisites/dependents.
+- Narrative evaluations or metaphors mistaken for assertive claims.
+- Rhetorical/polite uncertainty language.
 
-If a statement ends with '?' AND is a list item (structural rhetorical heading), demote from hard to soft exclusion (0.7x confidence multiplier instead of instant rejection).
+Special case: list items that end in `?` are demoted from hard question rejection to a soft confidence penalty. This preserves rhetorical list headings that may still carry useful structure.
 
-**`isExcluded(text, stance, opts?)` → `{ excluded, confidenceMultiplier }`**
+## shadow-extractor.ts
 
-Evaluates applicable rules for the given stance:
+Main extraction pipeline.
 
-- Hard match → `{ excluded: true, confidenceMultiplier: 0 }`
-- Soft matches compound: each hit multiplies confidence by 0.7
-- No match → `{ excluded: false, confidenceMultiplier: 1.0 }`
+Exports:
 
----
+- `TableCellMeta`
+- `ShadowStatement`
+- `ShadowStatementLocation`
+- `ShadowExtractionResult`
+- `extractShadowStatements(responses)`
 
-## ShadowExtractor.ts
+### Text Cleaning
 
-Main mechanical extraction of statements from model responses (no LLM calls; pure pattern matching).
+`cleanTextForProcessing(raw)` is internal and only prepares text for classification/filtering. It strips header prefixes, blockquote prefixes, table pipes, and inline markdown. The original extracted text is preserved in `ShadowStatement.text`.
 
-**Text Processing Helpers:**
+`splitIntoSentences(paragraph)` protects common abbreviations and decimals before splitting on ASCII sentence punctuation, CJK sentence punctuation, and newlines.
 
-**`cleanTextForProcessing(raw)`**
+`countWords(text)` is CJK-aware. CJK, Hangul, Katakana, and Hiragana characters count as individual words, while the remainder is split by whitespace.
 
-Strips structural markdown for internal classification/filtering (does NOT modify stored text):
+`isSubstantive(cleanText, rawText?)` requires at least three CJK-aware words and rejects structural leftovers, short markdown-only headings, isolated bullets/numbers, table remnants, and common meta-commentary.
 
-- Removes header prefixes (#-##)
-- Strips blockquote prefixes (>)
-- Replaces table pipes with spaces
-- Strips bold/italic/backticks via `stripInlineMarkdown()`
+### Tables, Lists, And Prose
 
-**`splitIntoSentences(paragraph)`**
+`splitTablesAndProse(content)` separates markdown tables from prose. Valid table rows become `TableCell` entries formatted from row header, column header, and value. Each cell becomes its own assertive statement with confidence `1.0`.
 
-Splits text on sentence boundaries (.!?。！？) with protection for common abbreviations (Mr, Mrs, Dr, Prof, Inc, Ltd, vs, etc, e.g, i.e) and decimal numbers.
+`splitContentBlocks(content)` groups contiguous markdown list items separately from prose. List items skip sentence splitting and are evaluated as direct candidates. Prose blocks are sentence-split.
 
-Handles CJK sentence markers (。！？) alongside ASCII.
+### Main Extraction
 
-**`countWords(text)`**
+`extractShadowStatements(responses)` takes `{ modelIndex, content }[]`.
 
-CJK-aware word count: each ideograph (~CJK Unified, Hangul, Hiragana, Katakana) = 1 word; remainder split by whitespace.
+For each response:
 
-**`isSubstantive(cleanText, rawText?)`**
+- Tables are extracted inline before prose processing.
+- Prose is split by blank-line paragraph blocks.
+- List candidates and sentence candidates are cleaned, checked for substance, classified, filtered, signaled, and emitted.
+- IDs are assigned sequentially as `s_0`, `s_1`, etc.
 
-Checks if statement is substantive enough to extract:
+`ShadowStatement` carries:
 
-1. Minimum 3 words (CJK-aware count)
-2. Raw text exclusions: isolated headers, bold/underline-only lines, table remnants, meta-commentary ("Sure,", "Let me", "Here's a...", "as I mentioned", "to summarize")
+- Stable extraction id.
+- Source `modelIndex`.
+- Raw `text` and derived `cleanText`.
+- `stance`, `confidence`, and signal booleans.
+- Source `location` with paragraph and sentence index.
+- `fullParagraph` context.
+- Optional table metadata.
+- Optional downstream geometric coordinates (`paragraphId`, `regionId`, `basinId`).
 
-**`splitTablesAndProse(content)`**
+### Safety Limits And Metadata
 
-Parses markdown tables inline:
+The extractor has two circuit breakers:
 
-- Identifies pipe-delimited rows (|...|) with separator row
-- Converts each cell to a `TableCell` entry: `"rowHeader — columnHeader: value"`
-- Returns array of prose and table segments
+- `SENTENCE_LIMIT = 10000`
+- `CANDIDATE_LIMIT = 10000`
 
-**`splitContentBlocks(content)`**
+If either trips, extraction stops, `meta.truncated` is true, and `meta.truncatedAtModel` records the model index.
 
-Distinguishes structural blocks:
+Metadata includes:
 
-- **List items** (-, *, •, numbered): extracted directly without sentence splitting
-- **Prose**: split into paragraph blocks (double newline), then sentences
+- `totalStatements`
+- `byModel`
+- `byStance`
+- `bySignal`
+- `processingTimeMs`
+- `candidatesProcessed`
+- `candidatesExcluded`
+- `sentencesProcessed`
+- truncation diagnostics
 
-### Main Extraction Pipeline
+`candidatesExcluded` counts hard exclusions. Soft exclusions remain in output with reduced confidence.
 
-**`extractShadowStatements(responses)` → `ShadowExtractionResult`**
+## shadow-paragraph-projector.ts
 
-Input: `Array<{ modelIndex, content }>`
+Groups extracted statements back into paragraph records.
 
-Orchestration:
+Exports:
 
-1. **Split tables & prose** — `splitTablesAndProse()` separates markdown tables from text
-2. **For each segment:**
-   - **Table cells**: create one statement per cell (stance=assertive, confidence=1.0)
-   - **Prose blocks**: split into lists and paragraphs
-     - **List items**: direct statement creation (skip sentence splitting)
-     - **Prose paragraphs**: split into sentences via `splitIntoSentences()`
-3. **For each sentence/list item/cell:**
-   - Clean text via `cleanTextForProcessing()`
-   - Check substantivity via `isSubstantive()`
-   - Classify stance via `classifyStance()` + compute confidence
-   - Check exclusion via `isExcluded()` + apply confidence multiplier
-   - Detect signals via `detectSignals()`
-   - Create `ShadowStatement` with full provenance (modelIndex, location, fullParagraph)
+- `ShadowParagraph`
+- `ParagraphProjectionResult`
+- `projectParagraphs(statements)`
 
-**Safety Limits:**
+### Grouping And Ordering
 
-- `SENTENCE_LIMIT = 10,000` — prevent runaway extraction
-- `CANDIDATE_LIMIT = 10,000` — cap total statements
-- Both limits trigger truncation flag if exceeded (with diagnostics)
+Statements are grouped by:
 
-**Output: `ShadowExtractionResult`**
+```text
+modelIndex:paragraphIndex
+```
 
-- `statements` — array of fully-processed ShadowStatement objects
-- `meta`:
-  - `totalStatements` — final count
-  - `byModel` — count per model index
-  - `byStance` — distribution by stance
-  - `bySignal` — count of statements with each signal type
-  - `processingTimeMs` — wall-clock time
-  - **Diagnostics**: candidatesProcessed, candidatesExcluded, sentencesProcessed, truncated, truncatedAtModel
+Paragraph groups are emitted in ascending model index, then paragraph index. Statements inside a paragraph are sorted by sentence index, encounter order, then statement id.
 
-**`ShadowStatement` Structure:**
+Paragraph IDs are assigned sequentially as `p_0`, `p_1`, etc.
 
-- `id` — unique "s_N" identifier
-- `modelIndex` — source model
-- `text` — raw extracted text (unchanged)
-- `cleanText` — markdown-stripped for classification
-- `stance` — classified stance type
-- `confidence` — 0.0-1.0 (from stance strength + exclusion penalties)
-- `signals` — boolean flags (sequence, tension, conditional)
-- `location` — `{ paragraphIndex, sentenceIndex }` for provenance
-- `fullParagraph` — context for evidence/interpretation
-- `isTableCell?` — true if from markdown table
-- `tableMeta?` — `{ rowHeader, columnHeader, value }` if table cell
-- `geometricCoordinates?` — optional { paragraphId, regionId, basinId, isolationScore } (populated downstream by geometry layer)
+### Dominant Stance
 
----
+The projector sums confidence by stance within each paragraph.
 
-## ShadowParagraphProjector.ts
+It marks a paragraph as contested when it contains one of these stance pairs:
 
-Aggregates statements back into paragraph-level metadata for upstream use.
+- `prescriptive` + `cautionary`
+- `assertive` + `uncertain`
+- `prerequisite` + `dependent`
+- `cautionary` + `uncertain`
+- `prescriptive` + `uncertain`
 
-**`projectParagraphs(statements)` → `ParagraphProjectionResult`**
+If contested, the dominant stance is the highest-priority stance present. If not contested, the stance with highest summed confidence wins, with priority and lexical order as tie-breakers.
 
-Grouping: statements → paragraphs by `(modelIndex, paragraphIndex)` key.
+`stanceHints` lists stances present in global priority order.
 
-For each paragraph group:
+### Paragraph Surface
 
-**Dominant Stance Computation:**
+Each `ShadowParagraph` includes:
 
-1. Collect all stances in the group and their total confidence
-2. Check for "contested" conditions:
-   - prescriptive + cautionary
-   - assertive + uncertain
-   - prerequisite + dependent
-   - cautionary + uncertain
-   - prescriptive + uncertain
-3. If contested: dominantStance = highest-priority stance; contested flag = true
-4. If not contested: dominantStance = stance with max total confidence; priority as tiebreaker
+- Source model/paragraph indexes.
+- Constituent `statementIds`.
+- Dominant stance, stance hints, contestation flag, and max statement confidence.
+- Aggregated signal booleans.
+- A display-safe `statements` array where each statement text is clipped to 320 characters and signal names are rendered as `SEQ`, `TENS`, and `COND`.
+- `_fullParagraph` from the first statement in the group.
 
-**Signal Aggregation:**
-
-- `signals.sequence` — true if ANY statement in paragraph has sequence signal
-- `signals.tension` — true if ANY statement has tension signal
-- `signals.conditional` — true if ANY statement has conditional signal
-
-**Confidence:**
-
-- Paragraph confidence = max confidence of any statement in the group
-
-**Output: `ShadowParagraph`**
-
-- `id` — unique "p_N" identifier (assigned sequentially)
-- `modelIndex` — source model
-- `paragraphIndex` — original paragraph location in model response
-- `statementIds` — array of constituent statement IDs
-- `dominantStance` — classified stance for the paragraph
-- `stanceHints` — all stances present in priority order
-- `contested` — boolean; true if multiple contradictory stances present
-- `confidence` — max statement confidence
-- `signals` — aggregated boolean flags
-- `statements` — surface-level array (clipped to 320 chars per statement):
-  - `id, text, stance, signals` (signal names: "SEQ", "TENS", "COND")
-- `_fullParagraph` — context string from first statement's fullParagraph
-
-**Helper Functions:**
-
-- `clipText(text, maxChars)` — truncate with trim
-- `stancePrecedence(stance)` → number
-- `compareStances(a, b)` → -1 | 0 | 1 (used for priority sorting)
-
----
+Projection metadata records total paragraphs, counts by model, contested paragraph count, and processing time.
 
 ## index.ts
 
-Public API surface for the shadow module.
+Public barrel for the shadow module.
 
-**Type Exports:**
+Exports:
 
-- `Stance, SignalPatterns` from StatementTypes
-- `ExclusionRule` from ExclusionRules
-- `ShadowStatement, ShadowExtractionResult, TableCellMeta` from ShadowExtractor
-- `ShadowParagraph, ParagraphProjectionResult` from ShadowParagraphProjector
+- Types from `statement-types`, `exclusion-rules`, `shadow-extractor`, and `shadow-paragraph-projector`.
+- Constants: `STANCE_PRIORITY`, `STANCE_PATTERNS`, `SIGNAL_PATTERNS`, `EXCLUSION_RULES`.
+- Functions: `getStancePriority`, `classifyStance`, `detectSignals`, `isExcluded`, `extractShadowStatements`, `projectParagraphs`.
 
-**Constant Exports:**
+There are no legacy alias exports in the current barrel.
 
-- `STANCE_PRIORITY, STANCE_PATTERNS, SIGNAL_PATTERNS` from StatementTypes
-- `EXCLUSION_RULES` from ExclusionRules
+## Integration Notes
 
-**Function Exports:**
+- `clustering/embeddings.ts` consumes `ShadowParagraph` and `ShadowStatement` to build paragraph and statement embedding text.
+- Geometry can populate `ShadowStatement.geometricCoordinates` later.
+- Provenance and corpus utilities depend on stable statement IDs, model indexes, paragraph indexes, and paragraph projection IDs.
+- The extractor is deliberately deterministic and local; changes to regexes or exclusions can affect downstream claim geometry and semantic mapping.
 
-- `getStancePriority, classifyStance, detectSignals` from StatementTypes
-- `isExcluded` from ExclusionRules
-- `extractShadowStatements` from ShadowExtractor
-- `projectParagraphs` from ShadowParagraphProjector
+## Load-Bearing Invariants
 
-**Legacy Aliases:**
-
-- `executeShadowExtraction` → `extractShadowStatements`
-- `TwoPassResult` → `ShadowExtractionResult`
-
----
-
-## Summary of Architecture
-
-**Shadow Layer Flow:**
-
-```
-Model Responses (text + modelIndex)
-         ↓
-[Table & Prose Splitting] — markdown table extraction vs continuous text
-         ↓
-[List/Sentence Segmentation] — list items skip sentence splitting; prose splits on boundaries
-         ↓
-[Substantivity Check] — CJK-aware word count, filter meta-commentary, structural remnants
-         ↓
-[Stance Classification] — pattern matching + priority-based tiebreaking + confidence weighting
-         ↓
-[Signal Detection] — three independent boolean patterns (sequence, tension, conditional)
-         ↓
-[Exclusion Filtering] — two-pass (hard disqualify vs soft confidence penalty)
-         ↓
-[ShadowStatement Array] — full provenance: id, modelIndex, location, fullParagraph, cleanText
-         ↓
-[Paragraph Projection] — group by (modelIndex, paragraphIndex) → dominant stance + contested flag
-         ↓
-[ShadowParagraph Array] — ready for geometry layer (embedding, regionalization, etc.)
-```
-
-**Design Principles:**
-
-- **Pure pattern matching**: No LLM calls, no embeddings. Fast (<100ms typical).
-- **Dual representation**: Both raw `text` (for evidence/display) and `cleanText` (for classification).
-- **Provenance tracking**: Every statement knows its location, full paragraph context, source model.
-- **Confidence layering**: Stance confidence × exclusion multiplier = final confidence.
-- **CJK-aware**: Ideographs counted individually for word count; CJK sentence markers recognized.
-- **Structural awareness**: Tables extracted separately; list items treated differently from prose sentences.
-- **Contestation flagging**: Paragraphs mark when multiple opposing stances are present (prescriptive + cautionary, assertive + uncertain, etc.).
-- **Signal independence**: Sequence/tension/conditional detected independently; orthogonal to stance.
-- **Human-reviewable rules**: All patterns and exclusions documented; changes require review (GUARDRAILS.md).
-
-**Downstream Integration:**
-
-- Input to `StepExecutor.js` deterministic pipeline
-- Statements enriched with geometric coordinates by `geometry/enrichment.ts`
-- Paragraphs used for embedding generation (`clustering/embeddings.ts`)
-- Provenance links preserved through semantic mapping and claim synthesis
+- Preserve raw extracted text in `ShadowStatement.text`; use `cleanText` only for classification/filtering.
+- Keep statement IDs stable within one extraction run by assigning monotonically in encounter order.
+- Keep table cells as assertive one-cell statements with table metadata.
+- Do not let soft exclusions remove statements; they only reduce confidence.
+- Keep paragraph grouping keyed to source model and paragraph index, not generated paragraph id.

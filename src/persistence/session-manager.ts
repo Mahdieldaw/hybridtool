@@ -1665,6 +1665,8 @@ export class SessionManager {
         hasQuery?: boolean;
         timestamp: number;
         embeddingVersion?: number;
+        textPrepVersion?: number;
+        sourceHash?: string;
       };
     }
   ): Promise<void> {
@@ -1712,7 +1714,17 @@ export class SessionManager {
     providerId: string,
     record: {
       claimEmbeddings: ArrayBuffer;
-      meta: { dimensions: number; claimCount: number; claimIndex: string[]; claimsHash?: string; timestamp: number };
+      meta: {
+        dimensions: number;
+        claimCount: number;
+        claimIndex: string[];
+        claimsHash?: string;
+        timestamp: number;
+        embeddingModelId?: string;
+        embeddingVersion?: number;
+        textPrepVersion?: number;
+        sourceHash?: string;
+      };
     }
   ): Promise<void> {
     try {
