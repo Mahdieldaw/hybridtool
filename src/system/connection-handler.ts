@@ -109,7 +109,11 @@ interface ProbeGeometryResult {
     statementEmbeddings?: ArrayBuffer;
     meta?: {
       modelIndex?: number;
+      embeddingModelId?: string;
       dimensions?: number;
+      textPrepVersion?: number;
+      sourceHash?: string;
+      embeddingVersion?: number;
       paragraphIndex?: string[];
       parentTurnId?: string;
       providerId?: string;

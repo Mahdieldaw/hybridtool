@@ -341,6 +341,44 @@ async function yieldToEventLoop(ms = 0) {
   await new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
 }
 
+function copyArrayOutput(outputData, out, outIndex, batchCount, dims, modelId) {
+  const expectedFloats = batchCount * dims;
+  const rowsAreNested = Array.isArray(outputData) && Array.isArray(outputData[0]);
+
+  if (rowsAreNested) {
+    if (outputData.length !== batchCount) {
+      throw new Error(
+        `Embedding output length mismatch: model produced ${outputData.length} rows, expected ${batchCount} rows for modelId ${modelId}`
+      );
+    }
+    for (let j = 0; j < batchCount; j++) {
+      const row = outputData[j];
+      const full = Array.isArray(row) ? row : Array.from(row);
+      if (full.length !== dims) {
+        throw new Error(
+          `Embedding output length mismatch: model produced ${full.length} floats for row ${j}, expected ${dims} dims for modelId ${modelId}`
+        );
+      }
+      for (let k = 0; k < dims; k++) {
+        out[outIndex + k] = Number(full[k]);
+      }
+      outIndex += dims;
+    }
+    return outIndex;
+  }
+
+  const full = Array.isArray(outputData) ? outputData : Array.from(outputData);
+  if (full.length !== expectedFloats) {
+    throw new Error(
+      `Embedding output length mismatch: model produced ${full.length} floats, expected ${expectedFloats} floats (${batchCount} rows x ${dims} dims) for modelId ${modelId}`
+    );
+  }
+  for (let k = 0; k < expectedFloats; k++) {
+    out[outIndex + k] = Number(full[k]);
+  }
+  return outIndex + expectedFloats;
+}
+
 async function generateEmbeddings(
   texts,
   targetDimensions,
@@ -401,7 +439,8 @@ async function generateEmbeddings(
           : data.BYTES_PER_ELEMENT === 4
             ? new Float32Array(data.buffer, data.byteOffset, Math.floor(data.byteLength / 4))
             : null;
-      if (view && view.length >= batchCount * dims) {
+      const expectedFloats = batchCount * dims;
+      if (view && view.length === expectedFloats) {
         for (let j = 0; j < batchCount; j++) {
           const start = j * dims;
           const end = start + dims;
@@ -409,26 +448,17 @@ async function generateEmbeddings(
           outIndex += dims;
         }
       } else {
-        const outputData = outputs?.tolist ? outputs.tolist() : outputs;
-        for (let j = 0; j < batch.length; j++) {
-          const row = Array.isArray(outputData?.[j]) ? outputData[j] : outputData;
-          const full = Array.isArray(row) ? row : Array.from(row);
-          for (let k = 0; k < dims; k++) {
-            out[outIndex + k] = Number(full[k] || 0);
-          }
-          outIndex += dims;
+        if (view) {
+          throw new Error(
+            `Embedding output length mismatch: model produced ${view.length} floats, expected ${expectedFloats} floats (${batchCount} rows x ${dims} dims) for modelId ${modelId}`
+          );
         }
+        const outputData = outputs?.tolist ? outputs.tolist() : outputs;
+        outIndex = copyArrayOutput(outputData, out, outIndex, batch.length, dims, modelId);
       }
     } else {
       const outputData = outputs?.tolist ? outputs.tolist() : outputs;
-      for (let j = 0; j < batch.length; j++) {
-        const row = Array.isArray(outputData?.[j]) ? outputData[j] : outputData;
-        const full = Array.isArray(row) ? row : Array.from(row);
-        for (let k = 0; k < dims; k++) {
-          out[outIndex + k] = Number(full[k] || 0);
-        }
-        outIndex += dims;
-      }
+      outIndex = copyArrayOutput(outputData, out, outIndex, batch.length, dims, modelId);
     }
 
     if (shouldYield && i + batchSize < texts.length) {
@@ -449,6 +479,7 @@ async function generateEmbeddings(
 // MESSAGE HANDLER
 // ═══════════════════════════════════════════════════════════════════════════
 
+if (typeof self !== 'undefined' && typeof self.addEventListener === 'function') {
 self.addEventListener('message', async (e) => {
   const { type, id, payload } = e.data;
 
@@ -519,3 +550,24 @@ self.addEventListener('message', async (e) => {
     self.postMessage({ type: 'ERROR', id, error: message, stack });
   }
 });
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    __test__: {
+      generateEmbeddings,
+      __setModel(modelId, embedder) {
+        const mid = sanitizeModelId(modelId);
+        modelCache.set(mid, embedder);
+        currentModelId = mid;
+        currentBackend = 'test';
+      },
+      __clearModels() {
+        modelCache.clear();
+        inFlightLoad = null;
+        currentBackend = null;
+        currentModelId = null;
+      },
+    },
+  };
+}

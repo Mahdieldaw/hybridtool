@@ -43,6 +43,10 @@ import { measureProvenance } from '../provenance/measure.js';
 import { buildCognitiveArtifact } from '../../shared/cognitive-artifact.js';
 import { packEmbeddingMap } from '../persistence/embedding-codec.js';
 import { logInfraError } from '../errors';
+import {
+  buildEmbeddingMeta,
+  computeEmbeddingSourceHash,
+} from '../../shared/embedding-metadata.js';
 
 function getErrorMessage(err: unknown): string {
   if (!err) return 'Unknown error';
@@ -94,20 +98,7 @@ function computeSourceCoherence(
   const sims: number[] = [];
   for (let i = 0; i < vecs.length; i++) {
     for (let j = i + 1; j < vecs.length; j++) {
-      const a = vecs[i];
-      const b = vecs[j];
-      const n = Math.min(a.length, b.length);
-      let dot = 0;
-      let na2 = 0;
-      let nb2 = 0;
-      for (let k = 0; k < n; k++) {
-        dot += a[k] * b[k];
-        na2 += a[k] * a[k];
-        nb2 += b[k] * b[k];
-      }
-      if (na2 > 0 && nb2 > 0) {
-        sims.push(dot / (Math.sqrt(na2) * Math.sqrt(nb2)));
-      }
+      sims.push(clustering.cosineSimilarity(vecs[i], vecs[j]));
     }
   }
 
@@ -226,21 +217,17 @@ export async function computeDerivedFields({
   await Promise.all([
     // ── 1. Query relevance ────────────────────────────────────────────
     (async () => {
-      if (existingQueryRelevance) {
-        result.queryRelevance = existingQueryRelevance;
-      } else {
-        try {
-          if (queryEmbedding && substrate) {
-            result.queryRelevance = computeQueryRelevance({
-              queryEmbedding,
-              statements: shadowStatements,
-              statementEmbeddings,
-              paragraphEmbeddings,
-              paragraphs: shadowParagraphs,
-            });
-          }
-        } catch (err) {
-          console.warn('[DeterministicPipeline] Query relevance failed:', getErrorMessage(err));
+    if (existingQueryRelevance) {
+      result.queryRelevance = existingQueryRelevance;
+    } else {
+        if (queryEmbedding && substrate) {
+          result.queryRelevance = computeQueryRelevance({
+            queryEmbedding,
+            statements: shadowStatements,
+            statementEmbeddings,
+            paragraphEmbeddings,
+            paragraphs: shadowParagraphs,
+          });
         }
       }
     })(),
@@ -682,21 +669,14 @@ export async function executeArtifactPipeline({
     regions = preSemantic?.regions ?? [];
 
     queryRelevance = null;
-    try {
-      if (queryEmbedding) {
-        queryRelevance = computeQueryRelevance({
-          queryEmbedding,
-          statements: shadowStatements,
-          statementEmbeddings,
-          paragraphEmbeddings,
-          paragraphs: shadowParagraphs,
-        });
-      }
-    } catch (err) {
-      console.warn(
-        '[executeArtifactPipeline] Query relevance failed:',
-        getErrorMessage(err)
-      );
+    if (queryEmbedding) {
+      queryRelevance = computeQueryRelevance({
+        queryEmbedding,
+        statements: shadowStatements,
+        statementEmbeddings,
+        paragraphEmbeddings,
+        paragraphs: shadowParagraphs,
+      });
     }
   }
 
@@ -942,6 +922,7 @@ export async function computeProbeGeometry({
 
   const packedStatements = packEmbeddingMap(statementResult.embeddings, statementResult.dimensions);
   const packedParagraphs = packEmbeddingMap(paragraphResult.embeddings, paragraphResult.dimensions);
+  const sourceHash = computeEmbeddingSourceHash(statements.map((s) => s.cleanText));
 
   return {
     shadowStatements: statements,
@@ -952,8 +933,11 @@ export async function computeProbeGeometry({
       statementEmbeddings: packedStatements.buffer,
       paragraphEmbeddings: packedParagraphs.buffer,
       meta: {
-        embeddingModelId: config.modelId,
-        dimensions: paragraphResult.dimensions,
+        ...buildEmbeddingMeta({
+          embeddingModelId: config.modelId,
+          dimensions: paragraphResult.dimensions,
+          sourceHash,
+        }),
         statementCount: packedStatements.index.length,
         paragraphCount: packedParagraphs.index.length,
         statementIndex: packedStatements.index,

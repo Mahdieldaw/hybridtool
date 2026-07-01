@@ -1664,9 +1664,9 @@ export class SessionManager {
         hasParagraphs?: boolean;
         hasQuery?: boolean;
         timestamp: number;
-        embeddingVersion?: number;
-        textPrepVersion?: number;
-        sourceHash?: string;
+        embeddingVersion: number;
+        textPrepVersion: number;
+        sourceHash: string;
       };
     }
   ): Promise<void> {
@@ -1720,10 +1720,10 @@ export class SessionManager {
         claimIndex: string[];
         claimsHash?: string;
         timestamp: number;
-        embeddingModelId?: string;
-        embeddingVersion?: number;
-        textPrepVersion?: number;
-        sourceHash?: string;
+        embeddingModelId: string;
+        embeddingVersion: number;
+        textPrepVersion: number;
+        sourceHash: string;
       };
     }
   ): Promise<void> {
@@ -1740,6 +1740,7 @@ export class SessionManager {
       });
     } catch (err) {
       getSessionLogger().error('[SessionManager] persistClaimEmbeddings failed', err);
+      throw err;
     }
   }
 

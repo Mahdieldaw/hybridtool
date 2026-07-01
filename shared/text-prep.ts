@@ -11,6 +11,12 @@
 export const TEXT_PREP_VERSION = 1;
 
 /**
+ * Embedding cache schema/version for persisted vector payloads.
+ * Bumped when the binary embedding payload interpretation changes.
+ */
+export const EMBEDDING_VERSION = 2;
+
+/**
  * BGE 512-token safe budget for query text (chars).
  * BGE tokenizes roughly 3–4 chars/token; 1200 chars ≈ 300–400 tokens, well within 512.
  */
@@ -111,7 +117,7 @@ export function structuredTruncate(text: string, maxChars: number): string {
 
 // ─── Inline markdown stripping ────────────────────────────────────────────────
 
-export function stripInlineMarkdown(text: string): string {
+export function stripInlineMarkdown(text: string, collapseWhitespace = true): string {
   let out = text;
 
   out = out.replace(/`{1,3}([^`]+?)`{1,3}/g, '$1');
@@ -138,7 +144,7 @@ export function stripInlineMarkdown(text: string): string {
     if (out === prev) break;
   }
 
-  return out.replace(/\s{2,}/g, ' ').trim();
+  return collapseWhitespace ? out.replace(/\s{2,}/g, ' ').trim() : out.trim();
 }
 
 // ─── Full markdown clean for embedding ───────────────────────────────────────
@@ -177,16 +183,16 @@ export function cleanTextForProcessing(raw: string): string {
   // Strip code fence marker lines (preserve content inside fences)
   out = out.replace(/^```+\w*$/gm, '');
   out = out.replace(/^~~~+\w*$/gm, '');
-  // Strip horizontal rules and table separator residue (3+ of -, =, _, or :)
-  out = out.replace(/^[\s]*[-=_:*]{3,}[\s]*$/gm, '');
   // Strip header prefixes
   out = out.replace(/^#{1,6}\s+/gm, '');
   // Strip blockquote prefixes
   out = out.replace(/^>\s?/gm, '');
   // Strip table pipes → space
   out = out.replace(/\|/g, ' ');
+  // Strip horizontal rules and table separator residue (3+ of -, =, _, or :)
+  out = out.replace(/^[\s]*[-=_:\s*]{3,}[\s]*$/gm, '');
   // Strip bold/italic/backticks
-  out = stripInlineMarkdown(out);
+  out = stripInlineMarkdown(out, false);
   return out.trim();
 }
 

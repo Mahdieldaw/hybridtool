@@ -28,7 +28,6 @@ export interface EnrichmentResult {
 
 export interface QueryRelevanceStatementScore {
   statementQuerySimilarity: number;    // [-1,1] raw cosine from statement embedding (never null in healthy run; missing throws)
-  querySimilarityNormalized: number;   // [0,1] (cos+1)/2 — for UI display only
   paragraphQuerySimilarity: number | null; // [-1,1] diagnostic; null if no paragraph embedding
 }
 
@@ -37,13 +36,6 @@ export interface QueryRelevanceResult {
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
-
-function clamp01(n: number): number {
-  if (!Number.isFinite(n)) return 0;
-  if (n < 0) return 0;
-  if (n > 1) return 1;
-  return n;
-}
 
 // ─── Enrichment ───────────────────────────────────────────────────────────────
 
@@ -169,14 +161,12 @@ export function computeQueryRelevance(input: {
     }
 
     const statementQuerySimilarity = cosineSimilarity(queryEmbedding, stmtEmb);
-    const querySimilarityNormalized = clamp01((statementQuerySimilarity + 1) / 2);
     const paragraphQuerySimilarity = paraEmb
       ? cosineSimilarity(queryEmbedding, paraEmb)
       : null;
 
     statementScores.set(st.id, {
       statementQuerySimilarity,
-      querySimilarityNormalized,
       paragraphQuerySimilarity,
     });
   }

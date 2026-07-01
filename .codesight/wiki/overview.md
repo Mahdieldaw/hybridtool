@@ -6,11 +6,11 @@
 
 ## Scale
 
-83 UI components · 125 library files · 4 middleware layers · 6 environment variables
+83 UI components · 127 library files · 4 middleware layers · 6 environment variables
 
 **UI:** 83 components (react) — see [ui.md](./ui.md)
 
-**Libraries:** 125 files — see [libraries.md](./libraries.md)
+**Libraries:** 127 files — see [libraries.md](./libraries.md)
 
 ## High-Impact Files
 
@@ -20,8 +20,8 @@ Changes to these files have the widest blast radius across the codebase:
 - `ui\services\extension-api.ts` — imported by **16** files
 - `ui\config\constants.ts` — imported by **16** files
 - `shared\messaging.ts` — imported by **14** files
-- `src\clustering\distance.ts` — imported by **12** files
-- `src\shadow\shadow-extractor.ts` — imported by **11** files
+- `src\clustering\distance.ts` — imported by **13** files
+- `src\shadow\shadow-paragraph-projector.ts` — imported by **11** files
 
 ## Required Environment Variables
 
@@ -33,4 +33,4 @@ Changes to these files have the widest blast radius across the codebase:
 - `NODE_ENV` — `scripts\build-common.js`
 
 ---
-_Back to [index.md](./index.md) · Generated 2026-05-23_
+_Back to [index.md](./index.md) · Generated 2026-07-01_

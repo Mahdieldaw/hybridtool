@@ -138,6 +138,7 @@ export function computeStatementClassification(
     bestSim: number;
   }
   const scoredParagraphs: ScoredParagraph[] = [];
+  const skippedQueryRelevanceStatementIds = new Set<string>();
 
   for (const { para, unclaimedIds, claimedIds } of candidates) {
     const paraEmb = paragraphEmbeddings.get(para.id);
@@ -158,11 +159,19 @@ export function computeStatementClassification(
 
     if (!bestClaimId) continue;
 
+    const scoredUnclaimedIds: string[] = [];
     const statementQueryRelevance: Record<string, number> = {};
     for (const sid of unclaimedIds) {
       const qr = queryRelevanceScores.get(sid);
-      statementQueryRelevance[sid] = qr?.statementQuerySimilarity ?? 0;
+      if (!qr || typeof qr.statementQuerySimilarity !== 'number') {
+        skippedQueryRelevanceStatementIds.add(sid);
+        continue;
+      }
+      scoredUnclaimedIds.push(sid);
+      statementQueryRelevance[sid] = qr.statementQuerySimilarity;
     }
+
+    if (scoredUnclaimedIds.length === 0) continue;
 
     scoredParagraphs.push({
       entry: {
@@ -170,7 +179,7 @@ export function computeStatementClassification(
         modelIndex: para.modelIndex,
         paragraphIndex: para.paragraphIndex,
         claimSimilarities,
-        unclaimedStatementIds: unclaimedIds,
+        unclaimedStatementIds: scoredUnclaimedIds,
         claimedStatementIds: claimedIds,
         statementQueryRelevance,
       },
@@ -236,6 +245,10 @@ export function computeStatementClassification(
       fullyCoveredParagraphCount,
       unclaimedGroupCount: unclaimedGroups.length,
     },
-    meta: { processingTimeMs: nowMs() - start },
+    meta: {
+      processingTimeMs: nowMs() - start,
+      skippedQueryRelevanceStatementIds: Array.from(skippedQueryRelevanceStatementIds).sort(),
+      skippedQueryRelevanceCount: skippedQueryRelevanceStatementIds.size,
+    },
   };
 }

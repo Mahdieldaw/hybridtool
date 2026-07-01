@@ -15,6 +15,4 @@ export {
   generateTextEmbeddings,
   getEmbeddingStatus,
   cleanupPendingEmbeddingsBuffers,
-  stripInlineMarkdown,
-  structuredTruncate,
 } from './embeddings';

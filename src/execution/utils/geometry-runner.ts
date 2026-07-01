@@ -6,7 +6,11 @@ import {
   generateStatementEmbeddings,
   getEmbeddingStatus,
 } from '../../clustering/index.js';
-import { prepareForEmbedding, TEXT_PREP_VERSION } from '../../../shared/text-prep.js';
+import { prepareForEmbedding } from '../../../shared/text-prep.js';
+import {
+  buildEmbeddingMeta,
+  computeEmbeddingSourceHash,
+} from '../../../shared/embedding-metadata.js';
 import type { EmbeddingConfig, EmbeddingResult, StatementEmbeddingResult } from '../../clustering/embeddings.js';
 import { getErrorMessage } from '../../errors/handler.js';
 import {
@@ -68,8 +72,8 @@ interface GeometryOptions {
           paragraphCount?: number;
           paragraphIndex?: string[];
           embeddingVersion: number;
-          textPrepVersion?: number;
-          sourceHash?: string;
+          textPrepVersion: number;
+          sourceHash: string;
           timestamp: number;
         };
       }
@@ -411,41 +415,32 @@ export async function buildGeometryAsync(
       };
     }
 
-    try {
-      if (results.queryEmbedding && results.substrate && !results.substrateDegenerate) {
-        results.queryRelevance = computeQueryRelevance({
-          queryEmbedding: results.queryEmbedding,
-          statements: shadowResult.statements,
-          statementEmbeddings: results.statementEmbeddingResult?.embeddings ?? null,
-          paragraphEmbeddings: results.geometryParagraphEmbeddings ?? null,
-          paragraphs: paragraphResult.paragraphs,
-        });
-        const qrCount = results.queryRelevance?.statementScores?.size ?? 0;
-        console.log(`[buildGeometryAsync] Query relevance computed: ${qrCount} statements scored`);
-        geometryDiagnostics.stages.queryRelevance = {
-          status: results.queryRelevance ? 'ok' : 'failed',
-          statementCount: qrCount,
-          ...(results.queryRelevance?.meta ? { meta: results.queryRelevance.meta } : {}),
-        };
-      } else {
-        results.queryRelevance = null;
-        const skipReason = !results.queryEmbedding
-          ? 'queryEmbedding=null'
-          : !results.substrate
-            ? 'substrate=null'
-            : 'substrateDegenerate=true';
-        console.warn(`[buildGeometryAsync] Query relevance SKIPPED: ${skipReason}`);
-        geometryDiagnostics.stages.queryRelevance = {
-          status: 'skipped',
-          reason: skipReason,
-        };
-      }
-    } catch (err) {
-      results.queryRelevance = null;
-      console.warn('[buildGeometryAsync] Query relevance scoring failed:', getErrorMessage(err));
+    if (results.queryEmbedding && results.substrate && !results.substrateDegenerate) {
+      results.queryRelevance = computeQueryRelevance({
+        queryEmbedding: results.queryEmbedding,
+        statements: shadowResult.statements,
+        statementEmbeddings: results.statementEmbeddingResult?.embeddings ?? null,
+        paragraphEmbeddings: results.geometryParagraphEmbeddings ?? null,
+        paragraphs: paragraphResult.paragraphs,
+      });
+      const qrCount = results.queryRelevance?.statementScores?.size ?? 0;
+      console.log(`[buildGeometryAsync] Query relevance computed: ${qrCount} statements scored`);
       geometryDiagnostics.stages.queryRelevance = {
-        status: 'failed',
-        error: getErrorMessage(err),
+        status: results.queryRelevance ? 'ok' : 'failed',
+        statementCount: qrCount,
+        ...(results.queryRelevance?.meta ? { meta: results.queryRelevance.meta } : {}),
+      };
+    } else {
+      results.queryRelevance = null;
+      const skipReason = !results.queryEmbedding
+        ? 'queryEmbedding=null'
+        : !results.substrate
+          ? 'substrate=null'
+          : 'substrateDegenerate=true';
+      console.warn(`[buildGeometryAsync] Query relevance SKIPPED: ${skipReason}`);
+      geometryDiagnostics.stages.queryRelevance = {
+        status: 'skipped',
+        reason: skipReason,
       };
     }
 
@@ -480,18 +475,7 @@ export async function buildGeometryAsync(
               ? new Float32Array(results.queryEmbedding as Float32Array).buffer
               : null;
 
-        // Compute sourceHash over ordered cleaned statement source texts
-        const computeSourceHashGR = (inputs: string[]): string => {
-          let h = 5381;
-          for (const s of inputs) {
-            for (let i = 0; i < s.length; i++) {
-              h = ((h << 5) + h) ^ s.charCodeAt(i);
-            }
-            h = ((h << 5) + h) ^ 0x1e;
-          }
-          return (h >>> 0).toString(16);
-        };
-        const stmtSourceHash = computeSourceHashGR(
+        const stmtSourceHash = computeEmbeddingSourceHash(
           (shadowResult.statements || []).map((s: ShadowStatement) => s.cleanText)
         );
 
@@ -502,8 +486,11 @@ export async function buildGeometryAsync(
               ...(packedParagraphs ? { paragraphEmbeddings: packedParagraphs.buffer } : {}),
               ...(queryBuffer ? { queryEmbedding: queryBuffer } : {}),
               meta: {
-                embeddingModelId: embeddingConfig.modelId,
-                dimensions: dims,
+                ...buildEmbeddingMeta({
+                  embeddingModelId: embeddingConfig.modelId,
+                  dimensions: dims,
+                  sourceHash: stmtSourceHash,
+                }),
                 hasStatements: Boolean(packedStatements),
                 hasParagraphs: Boolean(packedParagraphs),
                 hasQuery: Boolean(queryBuffer),
@@ -519,9 +506,6 @@ export async function buildGeometryAsync(
                     paragraphIndex: packedParagraphs.index,
                   }
                   : {}),
-                embeddingVersion: 2,
-                textPrepVersion: TEXT_PREP_VERSION,
-                sourceHash: stmtSourceHash,
                 timestamp: Date.now(),
               },
             });
@@ -532,11 +516,12 @@ export async function buildGeometryAsync(
         }
       }
     } catch (err) {
-      console.warn('[buildGeometryAsync] Embedding persistence setup failed (non-blocking):', err);
+      console.warn('[buildGeometryAsync] Embedding persistence setup failed:', err);
+      throw err;
     }
   } catch (geometryError) {
     console.warn(
-      '[buildGeometryAsync] Geometry pipeline failed, continuing without:',
+      '[buildGeometryAsync] Geometry pipeline failed:',
       getErrorMessage(geometryError)
     );
     geometryDiagnostics.embeddingBackendFailure = true;
@@ -545,6 +530,7 @@ export async function buildGeometryAsync(
       timeMs: 0,
       error: getErrorMessage(geometryError),
     };
+    throw geometryError;
   }
 
   return results;

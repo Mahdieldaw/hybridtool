@@ -6,7 +6,7 @@
 //
 // Key features:
 // - Accepts shadowStatements to build embedding text from unclipped sources
-// - Rehydrates Float32Array from JSON-serialized number[][]
+// - Rehydrates Float32Array from binary buffers only
 // - Renormalizes embeddings after pooling for determinism
 //
 
@@ -14,7 +14,6 @@ import type { ShadowParagraph } from '../shadow/shadow-paragraph-projector';
 import type { ShadowStatement } from '../shadow/shadow-extractor';
 import { EmbeddingConfig, DEFAULT_CONFIG } from './config';
 import { logInfraError } from '../errors';
-export { stripInlineMarkdown, structuredTruncate } from '../../shared/text-prep';
 import { prepareForEmbedding } from '../../shared/text-prep';
 
 //
@@ -174,7 +173,7 @@ export async function cleanupPendingEmbeddingsBuffers(): Promise<void> {
   }
 }
 
-async function decodeEmbeddingsResultAsync(
+export async function decodeEmbeddingsResultAsync(
   result: any,
   ids: string[],
   expectedDims: number,
@@ -205,7 +204,7 @@ async function decodeEmbeddingsResultAsync(
   }
   const count = ids.length;
   const needed = count * expectedDims;
-  if (floats.length < needed) {
+  if (floats.length !== needed) {
     throw new Error(
       `Malformed embeddings buffer: count=${count} ids=${ids.length} dims=${expectedDims} expectedFloats=${needed} gotFloats=${floats.length} embeddingsKey=${key}`
     );

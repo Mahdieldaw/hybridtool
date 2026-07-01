@@ -989,7 +989,11 @@ export interface StatementClassificationResult {
     fullyCoveredParagraphCount: number;
     unclaimedGroupCount: number;
   };
-  meta: { processingTimeMs: number };
+  meta: {
+    processingTimeMs: number;
+    skippedQueryRelevanceStatementIds?: string[];
+    skippedQueryRelevanceCount?: number;
+  };
 }
 
 export interface ClaimConcordancePair {

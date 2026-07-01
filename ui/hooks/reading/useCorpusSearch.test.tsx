@@ -82,6 +82,16 @@ describe('useCorpusSearch', () => {
     expect(mockedApi.probeQuery).toHaveBeenCalledWith(
       'ai-1',
       'fresh query',
+      [
+        {
+          paragraphId: 'p-1',
+          similarity: 0.8,
+          normalizedSim: 0.9,
+          modelIndex: 1,
+          paragraphIndex: 0,
+          text: 'Corpus paragraph',
+        },
+      ],
       ['Corpus paragraph'],
       ['gemini', 'qwen']
     );

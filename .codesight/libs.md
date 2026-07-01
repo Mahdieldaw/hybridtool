@@ -19,6 +19,14 @@
   - function getModelsForClaim: (index, claimId) => number[]
   - function getBasinsForClaim: (index, claimId) => (number | null)[]
   - _...6 more_
+- `shared\embedding-metadata.ts`
+  - function computeEmbeddingSourceHash: (inputs) => string
+  - function buildEmbeddingMeta: (expectation) => RequiredEmbeddingMeta
+  - function validateEmbeddingMeta: (actual, expectation) => EmbeddingMetaValidation
+  - function assertEmbeddingMeta: (actual, expectation, label) => RequiredEmbeddingMeta
+  - interface RequiredEmbeddingMeta
+  - interface EmbeddingMetaExpectation
+  - _...1 more_
 - `shared\embedding-models.ts`
   - function getConfigForModel: (modelId) => EmbeddingConfig
   - interface EmbeddingConfig
@@ -38,6 +46,7 @@
   - function extractJsonObject: (text) => void
   - function extractJsonFromContent: (content) => any | null
   - function parseSemanticMapperOutput: (rawResponse) => SemanticMapperParseResult
+  - interface SemanticMapperParseResult
 - `shared\provider-config.ts`
   - function canonicalCitationOrder: (activeProviderIds) => string[]
   - function buildCitationSourceOrder: (orderedProviderIds) => Record<number, string>
@@ -53,12 +62,12 @@
   - type ScopeDenominatorMode
 - `shared\text-prep.ts`
   - function structuredTruncate: (text, maxChars) => string
-  - function stripInlineMarkdown: (text) => string
+  - function stripInlineMarkdown: (text, collapseWhitespace) => string
   - function cleanTextForProcessing: (raw) => string
   - function prepareForEmbedding: (kind, text, modelId) => string
   - const TEXT_PREP_VERSION
-  - const EMBEDDING_BUDGET_QUERY
-  - _...4 more_
+  - const EMBEDDING_VERSION
+  - _...5 more_
 - `shared\think-utils.ts`
   - function computeThinkFlag: ({...}, input, inputFlags }) => boolean
   - interface ComputeThinkFlagArgs
@@ -82,12 +91,12 @@
 - `src\clustering\distance.ts` — function cosineSimilarity: (a, b) => number, function cosineSimilarityRaw: (a, b) => number
 - `src\clustering\embeddings.ts`
   - function cleanupPendingEmbeddingsBuffers: () => Promise<void>
+  - function decodeEmbeddingsResultAsync: (result, ids, expectedDims, label) => Promise<Map<string, Float32Array>>
   - function generateEmbeddings: (paragraphs, shadowStatements, config) => Promise<EmbeddingResult>
   - function generateTextEmbeddings: (texts, config) => Promise<TextEmbeddingResult>
   - function generateStatementEmbeddings: (statements, config) => Promise<StatementEmbeddingResult>
   - function getEmbeddingStatus: () => Promise<
-  - interface EmbeddingResult
-  - _...2 more_
+  - _...3 more_
 - `src\concierge-service\concierge-service.ts`
   - function buildConciergePrompt: (userMessage, options?) => string
   - interface ConciergePromptOptions
@@ -152,6 +161,7 @@
 - `src\execution\pipeline\mapping-phase.ts` — function executeMappingPhase: (step, context, stepResults, workflowContexts, options) => void
 - `src\execution\pipeline\recompute-handler.ts` — function handleRecompute: (payload, options) => void
 - `src\execution\pipeline\singularity-phase.ts` — function runSingularityLLM: (step, context, options) => Promise<any>, function executeSingularityPhase: (request, context, stepResults, any>, _resolvedContext, currentUserMessage, options) => void
+- `src\execution\pipeline\step-executor.ts` — class StepExecutor
 - `src\execution\preflight-validator.ts`
   - function getProviderUrl: (providerId) => string
   - function createAuthErrorMessage: (unauthorizedProviders, context) => string | null
@@ -270,10 +280,7 @@
 }) => ScopeDenominatorTable
   - function measureProvenance: (input) => Promise<MeasurePhaseOutput>
   - _...3 more_
-- `src\provenance\semantic-mapper.ts`
-  - function buildSemanticMapperPrompt: (userQuery, responses) => string
-  - function parseSemanticMapperOutput: (rawResponse, _shadowStatements?) => ParseResult
-  - interface ParseResult
+- `src\provenance\semantic-mapper.ts` — function buildSemanticMapperPrompt: (userQuery, responses) => string, type ParseResult
 - `src\provenance\structure.ts`
   - function analyzeGlobalStructure: (input) => any
   - type StructurePhaseOutput

@@ -298,7 +298,8 @@ export class ClaudeSessionApi {
    * @param {(payload: any, isFirstChunk: boolean) => void} onChunk
    */
   async ask(prompt, options = {}, onChunk = () => {}) {
-    let { orgId, chatId, signal, emoji } = options;
+    let { orgId, chatId, signal } = options;
+    const createdChatHere = !chatId;
 
     // Ensure DNR rules are active for Claude
     try {
@@ -315,7 +316,7 @@ export class ClaudeSessionApi {
       this._throw('badOrgId');
     }
     try {
-      chatId || (chatId = await this._createChat(orgId, emoji));
+      chatId || (chatId = await this._createChat(orgId));
 
       let attachments = [];
       let text = prompt;
@@ -419,6 +420,13 @@ export class ClaudeSessionApi {
             softError.error?.message || 'unknown'
           );
       }
+      if (createdChatHere && chatId) {
+        this._generateTitle(orgId, chatId, prompt).catch((err) => {
+          if (CLAUDE_DEBUG) {
+            console.warn('[Claude] title2 request failed:', err);
+          }
+        });
+      }
       return result;
     } catch (e) {
       const existingType = this.isOwnError(e) ? e.type : 'unknown';
@@ -512,19 +520,40 @@ export class ClaudeSessionApi {
 
     return { text: accumulatedText, error };
   }
-  async _createChat(orgId, emoji) {
+  async _createChat(orgId) {
     const chatId =
       this.utils?.id?.uuid?.() || crypto.randomUUID?.() || Math.random().toString(36).slice(2);
-    const title = `${emoji || '🧬'} New Chat`;
     const response = await this._fetchAuth(`/api/organizations/${orgId}/chat_conversations`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ uuid: chatId, name: title }),
+      body: JSON.stringify({ uuid: chatId, name: '' }),
     });
     if (response.status === 400 || response.status === 404) {
       this._throw('badOrgId', { orgId });
     }
     return chatId;
+  }
+  async _generateTitle(orgId, chatId, prompt) {
+    if (!orgId || !chatId) return null;
+    const response = await this._fetchAuth(
+      `/api/organizations/${orgId}/chat_conversations/${chatId}/title2`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: '*/*',
+          'content-type': 'application/json',
+          'anthropic-client-platform': 'web_claude_ai',
+        },
+        body: JSON.stringify({
+          message_content: String(prompt || '').slice(0, 4000),
+          recent_titles: [],
+        }),
+      }
+    );
+    if (!response.ok && CLAUDE_DEBUG) {
+      console.warn('[Claude] title2 returned non-OK status:', response.status);
+    }
+    return response;
   }
   async _fetchAuth(url, options = {}) {
     // Use browser session cookies for authentication

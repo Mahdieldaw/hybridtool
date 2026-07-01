@@ -404,7 +404,7 @@ export const DecisionMapSheet = React.memo(() => {
 
   const parsedSemanticFromText = useMemo(() => {
     const raw = String(rawMappingText || '').trim();
-    if (!raw || !/<map\b/i.test(raw)) return null;
+    if (!raw) return null;
     try {
       const parsed = parseSemanticMapperOutput(raw);
       if (parsed?.success && parsed?.output) return parsed;

@@ -175,6 +175,9 @@ export interface EmbeddingRecord {
   meta: {
     embeddingModelId: string; // "bge-base-en-v1.5"
     dimensions: number; // 768
+    textPrepVersion: number;
+    sourceHash: string;
+    embeddingVersion: number;
     statementCount?: number;
     paragraphCount?: number;
     statementIndex?: string[]; // ordered statement IDs → row mapping
@@ -195,7 +198,11 @@ export interface ClaimEmbeddingRecord {
   providerId: string;
   claimEmbeddings: ArrayBuffer; // packed Float32Array rows
   meta: {
+    embeddingModelId: string;
     dimensions: number;
+    textPrepVersion: number;
+    sourceHash: string;
+    embeddingVersion: number;
     claimCount: number;
     claimIndex: string[]; // ordered claim IDs → row mapping
     timestamp: number;

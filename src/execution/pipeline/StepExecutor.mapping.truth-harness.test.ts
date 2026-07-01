@@ -1,4 +1,4 @@
-import { StepExecutor } from './pipeline/step-executor.js';
+import { StepExecutor } from './step-executor.js';
 
 function makeStreamingManager() {
   return {
@@ -66,7 +66,7 @@ describe('StepExecutor mapping truth harness', () => {
     expect(res.providerId).toBe('grok');
     expect(typeof res.text).toBe('string');
 
-    expect(res.meta?.citationSourceOrder).toEqual({ 1: 'openai', 2: 'grok' });
+    expect(res.meta?.citationSourceOrder).toEqual({ 1: 'grok', 2: 'openai' });
 
     expect(res.mapping?.artifact).toBeTruthy();
     expect(res.mapping?.artifact?.shadow?.statements?.length).toBeGreaterThan(0);

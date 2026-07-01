@@ -13,6 +13,11 @@ import { buildUnclaimedRuns, buildUnclaimedStatementMeta, buildEditorialPrompt, 
 import { getConfigForModel } from '../../clustering/index.js';
 import { packEmbeddingMap } from '../../persistence/embedding-codec.js';
 import { logInfraError } from '../../errors';
+import {
+  buildEmbeddingMeta,
+  computeEmbeddingSourceHash,
+} from '../../../shared/embedding-metadata.js';
+import { prepareForEmbedding } from '../../../shared/text-prep.js';
 
 const WORKFLOW_DEBUG = false;
 const wdbg = (...args) => {
@@ -309,7 +314,7 @@ export async function executeMappingPhase(step, context, stepResults, workflowCo
 
             if (finalResult?.text) {
               // 4. Parse (New Parser) — no geometry dependency
-              const parseResult = parseSemanticMapperOutput(rawText, shadowResult.statements);
+              const parseResult = parseSemanticMapperOutput(rawText);
 
               if (parseResult.success && parseResult.output) {
                 try {
@@ -372,18 +377,31 @@ export async function executeMappingPhase(step, context, stepResults, workflowCo
                   // ── POST-ASSEMBLY MUTATIONS (executeMappingPhase-only) ────────────
                   if (substrateSummary) mapperArtifact.substrate = substrateSummary;
 
-                  void (async () => {
+                  await (async () => {
                     try {
                       if (pipelineResult.claimEmbeddings && pipelineResult.claimEmbeddings.size > 0 && options.sessionManager?.persistClaimEmbeddings && context.canonicalAiTurnId && payload.mappingProvider) {
                         const dims = pipelineResult.claimEmbeddings.values().next().value?.length ?? embeddingConfig.embeddingDimensions;
                         const packedClaims = packEmbeddingMap(pipelineResult.claimEmbeddings, dims);
+                        const claimSourceHash = computeEmbeddingSourceHash(
+                          (pipelineResult.parsedClaims || []).map((c) =>
+                            prepareForEmbedding(
+                              'claim',
+                              `${String(c?.label || '')}. ${String(c?.text || '')}`,
+                              embeddingConfig.modelId
+                            )
+                          )
+                        );
                         await options.sessionManager.persistClaimEmbeddings(
                           context.canonicalAiTurnId,
                           payload.mappingProvider,
                           {
                             claimEmbeddings: packedClaims.buffer,
                             meta: {
-                              dimensions: dims,
+                              ...buildEmbeddingMeta({
+                                embeddingModelId: embeddingConfig.modelId,
+                                dimensions: dims,
+                                sourceHash: claimSourceHash,
+                              }),
                               claimCount: packedClaims.index.length,
                               claimIndex: packedClaims.index,
                               timestamp: Date.now(),
@@ -392,7 +410,8 @@ export async function executeMappingPhase(step, context, stepResults, workflowCo
                         );
                       }
                     } catch (err) {
-                      console.warn('[executeMappingPhase] Claim embedding persistence (non-blocking):', err?.message || err);
+                      console.warn('[executeMappingPhase] Claim embedding persistence failed:', err?.message || err);
+                      throw err;
                     }
                   })();
 

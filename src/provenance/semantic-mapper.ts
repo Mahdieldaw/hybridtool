@@ -7,11 +7,7 @@
 //     Narrative-first output order. Echo filtering via identity, not rules.
 // ===========================================================================
 
-import type { UnifiedMapperOutput } from '../../shared/types';
-import {
-  parseSemanticMapperOutput as baseParseOutput,
-  extractJsonFromContent,
-} from '../../shared/parsing-utils';
+import type { SemanticMapperParseResult } from '../../shared/parsing-utils';
 
 type RawModelResponse = {
   modelIndex: number;
@@ -95,98 +91,9 @@ Output <narrative> first, then <map>.`;
 }
 
 // ===========================================================================
-// PARSER WRAPPER
+// PARSER (single implementation lives in shared/parsing-utils)
 // ===========================================================================
 
-export interface ParseResult {
-  success: boolean;
-  output?: UnifiedMapperOutput;
-  narrative?: string;
-  errors?: Array<{ field: string; issue: string; context?: string }>;
-  warnings?: string[];
-}
-/**
- * Wrapper around the shared parser that provides specific SemanticMapperOutput typing.
- */
-export function parseSemanticMapperOutput(
-  rawResponse: string,
-  _shadowStatements?: unknown
-): ParseResult {
-  const normalizedText = String(rawResponse || '')
-    .replace(/\\+(?=<)/g, '')
-    .replace(/\\+(?=>)/g, '');
+export type ParseResult = SemanticMapperParseResult;
 
-  const mapTagPattern = /<map\b[^>]*>([\s\S]*?)<\/map\s*>/gi;
-  const narrativeTagPattern = /<narrative\b[^>]*>([\s\S]*?)<\/narrative\s*>/gi;
-
-  const mapMatches = Array.from(normalizedText.matchAll(mapTagPattern));
-  const narrativeMatches = Array.from(normalizedText.matchAll(narrativeTagPattern));
-  const hasAnyTags = mapMatches.length > 0 || narrativeMatches.length > 0;
-
-  let mapContent = mapMatches.length > 0 ? mapMatches[mapMatches.length - 1]?.[1] : null;
-  if (!mapContent) {
-    const openIdx = normalizedText.search(/<map\b[^>]*>/i);
-    if (openIdx !== -1) {
-      const afterOpen = normalizedText.slice(openIdx);
-      const tagEnd = afterOpen.indexOf('>');
-      if (tagEnd !== -1) {
-        mapContent = afterOpen.slice(tagEnd + 1);
-      }
-    }
-  }
-
-  const parsedMap = extractJsonFromContent(
-    mapContent && mapContent.trim().length > 0 ? mapContent : normalizedText
-  ) as any | null;
-
-  const result = baseParseOutput(normalizedText);
-
-  function isUnifiedMapperOutput(parsed: unknown): parsed is UnifiedMapperOutput {
-    if (parsed === null || typeof parsed !== 'object') return false;
-
-    const obj = parsed as Record<string, unknown>;
-
-    const hasClaimStructure = Array.isArray(obj.claims) && Array.isArray(obj.edges);
-
-    return hasClaimStructure;
-  }
-
-  let output = isUnifiedMapperOutput(result.output) ? result.output : undefined;
-  const errors = result.errors ? [...result.errors] : [];
-  const warnings = result.warnings ? [...result.warnings] : [];
-  let narrative = hasAnyTags
-    ? normalizedText
-      .replace(mapTagPattern, '')
-      .replace(narrativeTagPattern, (_m, content) => String(content || '').trim())
-      .trim()
-    : '';
-
-  if (!output) {
-    if (parsedMap && typeof parsedMap === 'object') {
-      const obj = parsedMap as any;
-      if (Array.isArray(obj.claims)) {
-        output = {
-          claims: Array.isArray(obj.claims) ? obj.claims : [],
-          edges: Array.isArray(obj.edges) ? obj.edges : [],
-        } as any;
-      }
-    }
-  }
-
-  if (result.success && !output) {
-    errors.push({ field: 'output', issue: 'Invalid UnifiedMapperOutput shape' });
-  }
-
-  if (output) {
-    const out: any = output;
-    if (!Array.isArray(out.edges)) out.edges = [];
-  }
-
-  return {
-    success: !!output,
-    output,
-    narrative,
-    errors,
-    warnings,
-  };
-}
+export { parseSemanticMapperOutput } from '../../shared/parsing-utils';

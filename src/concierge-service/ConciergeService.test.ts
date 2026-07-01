@@ -12,46 +12,43 @@ describe('ConciergeService', () => {
   });
 
   it('should build editorial prompts without landscape labels as synthesis inputs', () => {
+    const corpus = {
+      models: [
+        {
+          modelIndex: 0,
+          paragraphs: [
+            {
+              paragraphId: 'p1',
+              modelIndex: 0,
+              paragraphOrdinal: 0,
+              statements: [
+                {
+                  statementId: 's1',
+                  paragraphId: 'p1',
+                  modelIndex: 0,
+                  statementOrdinal: 0,
+                  text: 'The existing passage text.',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
     const prompt = buildEditorialPrompt(
       'What should we do?',
+      corpus,
       [
         {
-          passageKey: 'c1:0:0',
-          claimId: 'c1',
-          claimLabel: 'Do the thing',
+          runId: 'u_m0_0',
           modelIndex: 0,
-          modelName: 'Model A',
-          startParagraphIndex: 0,
-          endParagraphIndex: 0,
-          paragraphCount: 1,
-          statementLength: 2,
-          text: 'The existing passage text.',
-          concentrationRatio: 1,
-          densityRatio: 1,
-          meanCoverageInLongestRun: 1,
-          routeOrderIndex: 0,
-          routeIncluded: true,
-          routeOrderingReasons: ['claimPresenceCount=2'],
-          claimPresenceCount: 2,
-          sovereignStatementCount: 1,
-          sharedTerritorialMass: 0.5,
-          contestedShareRatio: 0.5,
-          dominantPresenceShare: 0.75,
-          dominantPassageShare: 0.8,
-          maxStatementRun: 2,
-          isSoleSource: false,
-          conflictClusterIndex: null,
-          continuity: { prev: null, next: null },
+          statementIds: ['s2'],
+          text: 'Unclaimed supporting text.',
           landscapePosition: 'northStar',
         } as any,
       ],
-      [],
-      {
-        passageCount: 1,
-        claimCount: 1,
-        conflictCount: 0,
-        routePlanSummary: { includedCount: 1, nonPrimaryCount: 0 },
-      }
+      [{ id: 'c1', label: 'Do the thing', text: 'Do the thing well.', landscapePosition: 'leadMinority' } as any],
+      new Set(['s1'])
     );
 
     expect(prompt).not.toContain('Landscape:');
@@ -59,8 +56,8 @@ describe('ConciergeService', () => {
     expect(prompt).not.toContain('leadMinority');
     expect(prompt).not.toContain('mechanism');
     expect(prompt).not.toContain('floor');
-    expect(prompt).toContain('- Structural:');
-    expect(prompt).toContain('claimPresenceCount=2');
+    expect(prompt).toContain('The existing passage text.');
+    expect(prompt).toContain('Do the thing well.');
   });
 
   it('should escape user message and defuse query tags', () => {

@@ -42,7 +42,12 @@ import {
   generateStatementEmbeddings,
   generateEmbeddings,
 } from './clustering/index.js';
-import { prepareForEmbedding, TEXT_PREP_VERSION } from '../shared/text-prep.js';
+import { prepareForEmbedding } from '../shared/text-prep.js';
+import {
+  buildEmbeddingMeta,
+  computeEmbeddingSourceHash,
+  validateEmbeddingMeta,
+} from '../shared/embedding-metadata.js';
 import { getConfigForModel } from './clustering/config.js';
 import { searchCorpus } from './clustering/corpus-search.js';
 import { canonicalCitationOrder, buildCitationSourceOrder } from '../shared/provider-config.js';
@@ -967,8 +972,14 @@ async function handleUnifiedMessage(
           const hasPara = !!geoRecord?.paragraphEmbeddings;
           const hasIndex = !!(meta?.paragraphIndex);
           const dims = meta?.dimensions;
+          const metaValidation = validateEmbeddingMeta(meta, {
+            embeddingModelId:
+              typeof meta?.embeddingModelId === 'string' ? meta.embeddingModelId : '',
+            dimensions: typeof dims === 'number' ? dims : NaN,
+            sourceHash: typeof meta?.sourceHash === 'string' ? meta.sourceHash : '',
+          });
 
-          if (!hasPara || !hasIndex || !dims) {
+          if (!hasPara || !hasIndex || !dims || !metaValidation.ok) {
             let knownTurnIds: string[] | null = null;
             try {
               const adapter = (sm as unknown as { adapter?: { all?: (store: string) => Promise<unknown[]> } }).adapter;
@@ -992,6 +1003,7 @@ async function handleUnifiedMessage(
                 hasParagraphEmbeddings: hasPara,
                 hasParagraphIndex: hasIndex,
                 dimensions: typeof dims === 'number' ? dims : null,
+                metadataErrors: metaValidation.ok ? [] : metaValidation.reasons,
                 meta: meta ?? null,
                 knownTurnIds,
               },
@@ -1064,7 +1076,12 @@ async function handleUnifiedMessage(
           }
           const geoRecord = await sm.loadEmbeddings(aiTurnId) as Record<string, unknown> | null;
           // CORPUS_SEARCH logic
-          const adapter = (sm as unknown as { adapter: { get: (store: string, id: string) => Promise<unknown> } }).adapter;
+          const adapter = (sm as unknown as {
+            adapter: {
+              get: (store: string, id: string) => Promise<unknown>;
+              getResponsesByTurnId?: (id: string) => Promise<unknown[]>;
+            };
+          }).adapter;
           const turnRaw = await adapter.get('turns', aiTurnId) as Record<string, unknown> | null;
           const corpusTree = (turnRaw?.mapping as Record<string, unknown> | undefined)?.artifact
             ? ((turnRaw!.mapping as Record<string, unknown>).artifact as Record<string, unknown>).corpus as { models?: unknown[] } | null
@@ -1072,6 +1089,39 @@ async function handleUnifiedMessage(
           console.log(
             `[CORPUS_SEARCH] DB corpus models: ${corpusTree?.models?.length ?? 0}, artifact exists: ${!!(turnRaw as Record<string, unknown> | null)?.mapping}`
           );
+
+          type RespRecord = { responseType?: string; providerId?: string; text?: string; updatedAt?: number; createdAt?: number };
+          const responsesForTurn = adapter.getResponsesByTurnId
+            ? ((await adapter.getResponsesByTurnId(aiTurnId)) ?? [])
+            : [];
+          const allBatchResps = (responsesForTurn as RespRecord[])
+            .filter(
+              (r) =>
+                r && r.responseType === 'batch' && r.providerId && String(r.text || '').trim()
+            )
+            .sort(
+              (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
+            );
+          const seenBatchProviders = new Map<string, RespRecord>();
+          for (const r of allBatchResps) {
+            const pid = String(r.providerId || '').trim().toLowerCase();
+            if (!seenBatchProviders.has(pid)) seenBatchProviders.set(pid, r);
+          }
+          const canonicalOrder = canonicalCitationOrder(Array.from(seenBatchProviders.keys()));
+          const batchSources = canonicalOrder
+            .map((pid, i) => {
+              const r = seenBatchProviders.get(pid);
+              return { modelIndex: i + 1, content: String(r?.text || '') };
+            })
+            .filter((s) => s.content);
+          const rebuiltShadowResult =
+            batchSources.length > 0 ? extractShadowStatements(batchSources) : null;
+          const rebuiltShadowParagraphs = rebuiltShadowResult
+            ? projectParagraphs(rebuiltShadowResult.statements).paragraphs || []
+            : [];
+          const currentCorpusSourceHash = rebuiltShadowResult
+            ? computeEmbeddingSourceHash(rebuiltShadowResult.statements.map((s) => s.cleanText))
+            : null;
 
           // Build paragraph lookup from corpus tree. If corpus is absent (old session),
           // rebuild from batch responses using shadow extraction.
@@ -1091,56 +1141,22 @@ async function handleUnifiedMessage(
           } else {
             console.log('[CORPUS_SEARCH] No corpus tree in DB — rebuilding from batch responses...');
             try {
-              let responsesForTurn: unknown[] = [];
-              const smAdapter = (sm as unknown as { adapter?: { getResponsesByTurnId?: (id: string) => Promise<unknown[]> } }).adapter;
-              if (smAdapter?.getResponsesByTurnId) {
-                responsesForTurn = (await smAdapter.getResponsesByTurnId(aiTurnId)) ?? [];
-                console.log(`[CORPUS_SEARCH] Loaded ${responsesForTurn.length} responses for turn`);
-              } else {
-                console.warn('[CORPUS_SEARCH] adapter.getResponsesByTurnId not available!');
-              }
-              type RespRecord = { responseType?: string; providerId?: string; text?: string; updatedAt?: number; createdAt?: number };
-              const allBatchResps = (responsesForTurn as RespRecord[])
-                .filter(
-                  (r) =>
-                    r && r.responseType === 'batch' && r.providerId && String(r.text || '').trim()
-                )
-                .sort(
-                  (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
-                );
+              console.log(`[CORPUS_SEARCH] Loaded ${responsesForTurn.length} responses for turn`);
               console.log(`[CORPUS_SEARCH] Batch responses found: ${allBatchResps.length}`);
-
-              const seenBatchProviders = new Map<string, RespRecord>();
-              for (const r of allBatchResps) {
-                const pid = String(r.providerId || '').trim().toLowerCase();
-                if (!seenBatchProviders.has(pid)) seenBatchProviders.set(pid, r);
-              }
               console.log(
                 `[CORPUS_SEARCH] Unique batch providers: ${Array.from(seenBatchProviders.keys()).join(', ')}`
               );
 
-              if (seenBatchProviders.size > 0) {
-                const canonicalOrder = canonicalCitationOrder(Array.from(seenBatchProviders.keys()));
-                const batchSources = canonicalOrder
-                  .map((pid, i) => {
-                    const r = seenBatchProviders.get(pid);
-                    return { modelIndex: i + 1, content: String(r?.text || '') };
-                  })
-                  .filter((s) => s.content);
-
-                if (batchSources.length > 0) {
-                  const shadowResult = extractShadowStatements(batchSources);
-                  const shadowParagraphs = projectParagraphs(shadowResult.statements).paragraphs || [];
-                  for (const p of shadowParagraphs) {
-                    paraLookup.set(p.id, p as unknown as { id: string; modelIndex: number; paragraphIndex: number; _fullParagraph?: string });
-                  }
-                  console.log(
-                    `[CORPUS_SEARCH] Rebuilt ${shadowParagraphs.length} paragraphs from ${batchSources.length} batch sources`
-                  );
-                  if (shadowParagraphs.length > 0) {
-                    const sampleIds = shadowParagraphs.slice(0, 5).map((p) => `${p.id}(m${(p as { modelIndex?: number }).modelIndex})`);
-                    console.log(`[CORPUS_SEARCH] Sample rebuilt IDs: ${sampleIds.join(', ')}`);
-                  }
+              if (rebuiltShadowParagraphs.length > 0) {
+                for (const p of rebuiltShadowParagraphs) {
+                  paraLookup.set(p.id, p as unknown as { id: string; modelIndex: number; paragraphIndex: number; _fullParagraph?: string });
+                }
+                console.log(
+                  `[CORPUS_SEARCH] Rebuilt ${rebuiltShadowParagraphs.length} paragraphs from ${batchSources.length} batch sources`
+                );
+                if (rebuiltShadowParagraphs.length > 0) {
+                  const sampleIds = rebuiltShadowParagraphs.slice(0, 5).map((p) => `${p.id}(m${(p as { modelIndex?: number }).modelIndex})`);
+                  console.log(`[CORPUS_SEARCH] Sample rebuilt IDs: ${sampleIds.join(', ')}`);
                 }
               }
             } catch (err) {
@@ -1162,17 +1178,53 @@ async function handleUnifiedMessage(
             );
           }
 
-          type EmbeddingRecord = { paragraphEmbeddings?: unknown; meta?: { paragraphIndex?: string[]; dimensions?: number } };
+          // Embed the query using the same model that was used for the corpus.
+          const corpusModelId =
+            ((geoRecord?.meta as Record<string, unknown> | undefined)?.embeddingModelId as string) ||
+            'bge-base-en-v1.5';
+          const corpusEmbeddingConfig = getConfigForModel(corpusModelId);
+
+          type EmbeddingRecord = {
+            paragraphEmbeddings?: unknown;
+            meta?: {
+              paragraphIndex?: string[];
+              dimensions?: number;
+              embeddingModelId?: string;
+              textPrepVersion?: number;
+              sourceHash?: string;
+              embeddingVersion?: number;
+            };
+          };
           const paragraphEmbeddings = new Map<string, Float32Array>();
           const paragraphMeta: Array<{ id: string; modelIndex: number; paragraphIndex: number }> = [];
           const paragraphMetaSeen = new Set<string>();
-          const appendEmbeddingRecord = (record: EmbeddingRecord | null, probeMeta: { modelIndex?: number } | null = null): void => {
+          const appendEmbeddingRecord = (
+            record: EmbeddingRecord | null,
+            probeMeta: { modelIndex?: number } | null = null,
+            expectedSourceHash: string | null = currentCorpusSourceHash
+          ): void => {
             if (
               !record?.paragraphEmbeddings ||
               !record?.meta?.paragraphIndex?.length ||
-              !record?.meta?.dimensions
+              !record?.meta?.dimensions ||
+              typeof record.meta.sourceHash !== 'string'
             )
               return;
+            if (!expectedSourceHash) {
+              console.warn('[CORPUS_SEARCH] Skipping embedding record because sourceHash cannot be validated');
+              return;
+            }
+            const validation = validateEmbeddingMeta(record.meta, {
+              embeddingModelId: corpusEmbeddingConfig.modelId,
+              dimensions: corpusEmbeddingConfig.embeddingDimensions,
+              sourceHash: expectedSourceHash,
+            });
+            if (!validation.ok) {
+              console.warn(
+                `[CORPUS_SEARCH] Skipping embedding record with incompatible metadata: ${validation.reasons.join('; ')}`
+              );
+              return;
+            }
             const dims = record.meta.dimensions;
             const unpacked = unpackEmbeddingMap(
               record.paragraphEmbeddings as ArrayBuffer,
@@ -1224,9 +1276,14 @@ async function handleUnifiedMessage(
                 _fullParagraph: String(probeParagraphs[i] || ''),
               });
             }
-            appendEmbeddingRecord(probeEmbeddingRecord as EmbeddingRecord, {
-              modelIndex: Number(probeValue?.modelIndex) || 0,
-            });
+            const probeEmbeddingMeta = (probeEmbeddingRecord as EmbeddingRecord).meta;
+            appendEmbeddingRecord(
+              probeEmbeddingRecord as EmbeddingRecord,
+              {
+                modelIndex: Number(probeValue?.modelIndex) || 0,
+              },
+              typeof probeEmbeddingMeta?.sourceHash === 'string' ? probeEmbeddingMeta.sourceHash : null
+            );
           }
 
           if (paragraphEmbeddings.size === 0 || paragraphMeta.length === 0) {
@@ -1234,9 +1291,6 @@ async function handleUnifiedMessage(
             return;
           }
 
-          // Embed the query using the same model that was used for the corpus
-          const corpusModelId = (geoRecord?.meta as Record<string, unknown> | undefined)?.embeddingModelId as string || 'bge-base-en-v1.5';
-          const corpusEmbeddingConfig = getConfigForModel(corpusModelId);
           const preparedQuery = prepareForEmbedding('query', queryText.trim(), corpusModelId);
           const queryBatch = await generateTextEmbeddings([preparedQuery], corpusEmbeddingConfig);
           const queryEmbedding = (queryBatch.embeddings as Map<string, Float32Array>).get('0');
@@ -1829,23 +1883,15 @@ function doRegenerateEmbeddings(
     };
     let geoRecord = await sm.loadEmbeddings(aiTurnId) as GeoRecord | null;
 
-    // Compute stable hash over ordered cleaned source strings (post-prepareForEmbedding inputs)
-    // djb2-XOR style matching the claimsHash pattern used below.
-    const computeSourceHash = (inputs: string[]): string => {
-      let h = 5381;
-      for (const s of inputs) {
-        for (let i = 0; i < s.length; i++) {
-          h = ((h << 5) + h) ^ s.charCodeAt(i);
-        }
-        h = ((h << 5) + h) ^ 0x1e; // record separator
-      }
-      return (h >>> 0).toString(16);
-    };
-
     // Source hash over cleanText of all statements (the inputs that get embedded)
-    const currentSourceHash = computeSourceHash(
+    const currentSourceHash = computeEmbeddingSourceHash(
       shadowStatements.map((s) => s.cleanText)
     );
+    const expectedGeoMeta = buildEmbeddingMeta({
+      embeddingModelId: resolvedModelId,
+      dimensions: dims,
+      sourceHash: currentSourceHash,
+    });
 
     // Check if cached embeddings match current shadow extraction
     const cachedStmtIds = new Set(geoRecord?.meta?.statementIndex || []);
@@ -1860,22 +1906,15 @@ function doRegenerateEmbeddings(
       cachedParaIds.size !== currentParaIds.size ||
       [...currentParaIds].some((id) => !cachedParaIds.has(id));
 
-    const cachedModelId = geoRecord?.meta?.embeddingModelId || 'bge-base-en-v1.5';
-    const modelMismatch = cachedModelId !== resolvedModelId;
-    const dimsMismatch = geoRecord?.meta?.dimensions !== undefined && geoRecord.meta.dimensions !== dims;
-    const textPrepMismatch = geoRecord?.meta?.textPrepVersion !== TEXT_PREP_VERSION;
-    const sourceHashMismatch = geoRecord?.meta?.sourceHash !== undefined &&
-      geoRecord.meta.sourceHash !== currentSourceHash;
+    const metaValidation = validateEmbeddingMeta(geoRecord?.meta, expectedGeoMeta);
+    const metaMismatch = !metaValidation.ok;
 
-    if (stmtIdMismatch || paraIdMismatch || modelMismatch || dimsMismatch || textPrepMismatch || sourceHashMismatch) {
+    if (stmtIdMismatch || paraIdMismatch || metaMismatch) {
       console.log(
         `[Regenerate] Embedding cache stale:`,
         stmtIdMismatch ? `stmts ${cachedStmtIds.size}→${currentStmtIds.size}` : '',
         paraIdMismatch ? `paras ${cachedParaIds.size}→${currentParaIds.size}` : '',
-        modelMismatch ? `model ${cachedModelId}→${resolvedModelId}` : '',
-        dimsMismatch ? `dims ${geoRecord?.meta?.dimensions}→${dims}` : '',
-        textPrepMismatch ? `textPrepVersion ${geoRecord?.meta?.textPrepVersion}→${TEXT_PREP_VERSION}` : '',
-        sourceHashMismatch ? `sourceHash changed` : ''
+        metaMismatch ? metaValidation.reasons.join(', ') : ''
       );
     }
 
@@ -1883,13 +1922,9 @@ function doRegenerateEmbeddings(
       !geoRecord?.statementEmbeddings ||
       !geoRecord?.paragraphEmbeddings ||
       (geoRecord.meta?.paragraphCount === 0 && shadowParagraphs.length > 0) ||
-      geoRecord.meta?.embeddingVersion !== 2 ||
+      metaMismatch ||
       stmtIdMismatch ||
-      paraIdMismatch ||
-      modelMismatch ||
-      dimsMismatch ||
-      textPrepMismatch ||
-      sourceHashMismatch;
+      paraIdMismatch;
 
     if (needsRegeneration) {
       const stmtResult = await generateStatementEmbeddings(shadowStatements, embeddingConfig);
@@ -1922,16 +1957,12 @@ function doRegenerateEmbeddings(
         paragraphEmbeddings: packedParagraphs.buffer,
         queryEmbedding: queryBuffer as ArrayBuffer | null,
         meta: {
-          embeddingModelId: resolvedModelId,
-          dimensions: dims,
+          ...expectedGeoMeta,
           hasQuery: Boolean(queryEmbedding),
           statementCount: packedStatements.index.length,
           paragraphCount: packedParagraphs.index.length,
           statementIndex: packedStatements.index,
           paragraphIndex: packedParagraphs.index,
-          embeddingVersion: 2,
-          textPrepVersion: TEXT_PREP_VERSION,
-          sourceHash: currentSourceHash,
           timestamp: Date.now(),
         },
       });
@@ -2007,20 +2038,26 @@ function doRegenerateEmbeddings(
     if (claimEmbeddings && claimEmbeddings.size > 0) {
       const packedClaims = packEmbeddingMap(claimEmbeddings, dims);
       // Claim sourceHash: hash over the prepared claim text inputs
-      const claimSourceHash = computeSourceHash(
-        parsedClaims.map((c) => `${String(c?.label || '')}. ${String(c?.text || '')}`)
+      const claimSourceHash = computeEmbeddingSourceHash(
+        parsedClaims.map((c) =>
+          prepareForEmbedding(
+            'claim',
+            `${String(c?.label || '')}. ${String(c?.text || '')}`,
+            resolvedModelId
+          )
+        )
       );
       await sm.persistClaimEmbeddings(aiTurnId, providerId, {
         claimEmbeddings: packedClaims.buffer,
         meta: {
-          embeddingModelId: resolvedModelId,
-          dimensions: dims,
+          ...buildEmbeddingMeta({
+            embeddingModelId: resolvedModelId,
+            dimensions: dims,
+            sourceHash: claimSourceHash,
+          }),
           claimCount: packedClaims.index.length,
           claimIndex: packedClaims.index,
           claimsHash,
-          textPrepVersion: TEXT_PREP_VERSION,
-          sourceHash: claimSourceHash,
-          embeddingVersion: 2,
           timestamp: Date.now(),
         },
       });

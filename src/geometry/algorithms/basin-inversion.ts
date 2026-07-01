@@ -5,6 +5,7 @@ import type {
   BasinInversionBasin,
   BasinInversionResult,
 } from '../../../shared/types';
+import { cosineSimilarity } from '../../clustering/distance';
 
 function quantile(sortedAscending: number[], p: number): number | null {
   if (sortedAscending.length === 0) return null;
@@ -463,9 +464,7 @@ export function computeBasinInversion(
     const a = alignedVectors[i];
     for (let j = i + 1; j < nodeCount; j++) {
       const b = alignedVectors[j];
-      let dot = 0;
-      const len = Math.min(a.length, b.length);
-      for (let t = 0; t < len; t++) dot += a[t] * b[t];
+      const dot = cosineSimilarity(a, b);
       similarities[k] = dot;
       pairI[k] = i;
       pairJ[k] = j;

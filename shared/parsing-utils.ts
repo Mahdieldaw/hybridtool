@@ -423,7 +423,7 @@ interface SemanticMapperParseError {
   issue: string;
 }
 
-interface SemanticMapperParseResult {
+export interface SemanticMapperParseResult {
   success: boolean;
   output?: {
     claims: Claim[];
@@ -434,8 +434,65 @@ interface SemanticMapperParseResult {
   warnings?: string[];
 }
 
+/**
+ * Remove the map JSON from narrative prose. Handles fenced ```json blocks and
+ * bare balanced objects containing a "claims" key (untagged markdown outputs).
+ */
+function stripClaimsJson(text: string): string {
+  const out = text.replace(/```(?:json)?[\s\S]*?```/gi, (block) =>
+    /"claims"\s*:/.test(block) ? '' : block
+  );
+  const claimsIdx = out.search(/"claims"\s*:/);
+  if (claimsIdx === -1) return out;
+
+  // Walk backwards to the opening brace of the object containing "claims"
+  let depth = 0;
+  let start = -1;
+  for (let i = claimsIdx; i >= 0; i--) {
+    const ch = out[i];
+    if (ch === '}') depth++;
+    else if (ch === '{') {
+      if (depth === 0) {
+        start = i;
+        break;
+      }
+      depth--;
+    }
+  }
+  if (start === -1) return out;
+
+  // Forward scan (string-aware) to the matching close brace
+  let level = 0;
+  let quote: '"' | "'" | null = null;
+  let esc = false;
+  for (let i = start; i < out.length; i++) {
+    const ch = out[i];
+    if (quote) {
+      if (esc) {
+        esc = false;
+        continue;
+      }
+      if (ch === '\\') {
+        esc = true;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch as any;
+      continue;
+    }
+    if (ch === '{') level++;
+    if (ch === '}') {
+      level--;
+      if (level === 0) return out.slice(0, start) + out.slice(i + 1);
+    }
+  }
+  return out.slice(0, start); // unterminated object: drop the tail
+}
+
 export function parseSemanticMapperOutput(rawResponse: string): SemanticMapperParseResult {
-  const errors: SemanticMapperParseError[] = [];
   const warnings: string[] = [];
 
   const normalizedText = String(rawResponse || '')
@@ -446,25 +503,35 @@ export function parseSemanticMapperOutput(rawResponse: string): SemanticMapperPa
   const narrativeTagPattern = /<narrative\b[^>]*>([\s\S]*?)<\/narrative\s*>/gi;
 
   const mapMatches = Array.from(normalizedText.matchAll(mapTagPattern));
-  const narrativeMatches = Array.from(normalizedText.matchAll(narrativeTagPattern));
 
   let mapContent = mapMatches.length > 0 ? mapMatches[mapMatches.length - 1]?.[1] : null;
-  let narrative =
-    narrativeMatches.length > 0
-      ? String(narrativeMatches[narrativeMatches.length - 1]?.[1] || '').trim()
-      : '';
 
+  // Unclosed <map> tag: take everything after the opening tag
   if (!mapContent) {
-    const extracted = extractJsonFromContent(normalizedText);
-    if (extracted && typeof extracted === 'object' && Array.isArray(extracted.claims)) {
-      mapContent = JSON.stringify(extracted);
+    const openIdx = normalizedText.search(/<map\b[^>]*>/i);
+    if (openIdx !== -1) {
+      const afterOpen = normalizedText.slice(openIdx);
+      const tagEnd = afterOpen.indexOf('>');
+      if (tagEnd !== -1) mapContent = afterOpen.slice(tagEnd + 1);
     }
   }
-  if (!narrative) {
-    narrative = normalizedText.replace(mapTagPattern, '').trim();
-  }
 
-  const parsedMap = extractJsonFromContent(mapContent);
+  // Narrative is everything that isn't the map: strip map tags, inline
+  // <narrative> content, keep surrounding prose. Models that ignore the tag
+  // format (markdown headings + json fence) are handled by stripClaimsJson.
+  let narrative = normalizedText
+    .replace(mapTagPattern, '')
+    .replace(narrativeTagPattern, (_m, content) => String(content || '').trim());
+  const unclosedMapIdx = narrative.search(/<map\b[^>]*>/i);
+  if (unclosedMapIdx !== -1) narrative = narrative.slice(0, unclosedMapIdx);
+  narrative = stripClaimsJson(narrative)
+    .replace(/\n#{1,6}[^\n]*\s*$/, '') // heading left dangling once its JSON body is gone
+    .replace(/\n-{3,}\s*$/, '')
+    .trim();
+
+  const parsedMap = extractJsonFromContent(
+    mapContent && mapContent.trim().length > 0 ? mapContent : normalizedText
+  );
   if (!parsedMap || typeof parsedMap !== 'object') {
     return {
       success: false,
@@ -487,7 +554,6 @@ export function parseSemanticMapperOutput(rawResponse: string): SemanticMapperPa
 
   for (let i = 0; i < rawClaims.length; i++) {
     const c = rawClaims[i];
-    const ctx = `claims[${i}]`;
 
     if (!c || typeof c !== 'object') continue;
 
@@ -495,7 +561,7 @@ export function parseSemanticMapperOutput(rawResponse: string): SemanticMapperPa
     const label = String(c.label || '').trim();
     const text = String(c.text || '').trim();
 
-    if (!id) errors.push({ field: `${ctx}.id`, issue: 'Missing id' });
+    if (!id) warnings.push(`claims[${i}] missing id; kept without edge references`);
     else claimIds.add(id);
 
     let supporters = c.supporters;
@@ -535,10 +601,6 @@ export function parseSemanticMapperOutput(rawResponse: string): SemanticMapperPa
     else if (rawType.includes('prerequisite')) type = 'prerequisite';
 
     edges.push({ from, to, type });
-  }
-
-  if (errors.length > 0) {
-    return { success: false, errors, warnings: warnings.length > 0 ? warnings : undefined };
   }
 
   return {

@@ -651,6 +651,8 @@ export class GeminiSessionApi {
     }
 
     // --- Immersive Content Extraction ---
+    // See GEMINI_ARTIFACT_RECOVERY_NOTES.md before changing this path:
+    // Gemini-created artifacts and user-uploaded attachments use different recovery routes.
     // Look for hidden markdown content (stories, code, etc) in the response tree
     const immersiveContent = [];
     const images = [];

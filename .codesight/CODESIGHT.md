@@ -2,9 +2,9 @@
 
 > **Stack:** raw-http | none | react | typescript
 
-> 0 routes | 0 models | 83 components | 125 lib files | 6 env vars | 4 middleware | 0% test coverage
-> **Token savings:** this file is ~11,300 tokens. Without it, AI exploration would cost ~70,400 tokens. **Saves ~59,100 tokens per conversation.**
-> **Last scanned:** 2026-05-23 16:20 — re-run after significant changes
+> 0 routes | 0 models | 83 components | 127 lib files | 6 env vars | 4 middleware | 0% test coverage
+> **Token savings:** this file is ~11,400 tokens. Without it, AI exploration would cost ~70,900 tokens. **Saves ~59,500 tokens per conversation.**
+> **Last scanned:** 2026-07-01 16:53 — re-run after significant changes
 
 ---
 
@@ -117,6 +117,14 @@
   - function getModelsForClaim: (index, claimId) => number[]
   - function getBasinsForClaim: (index, claimId) => (number | null)[]
   - _...6 more_
+- `shared\embedding-metadata.ts`
+  - function computeEmbeddingSourceHash: (inputs) => string
+  - function buildEmbeddingMeta: (expectation) => RequiredEmbeddingMeta
+  - function validateEmbeddingMeta: (actual, expectation) => EmbeddingMetaValidation
+  - function assertEmbeddingMeta: (actual, expectation, label) => RequiredEmbeddingMeta
+  - interface RequiredEmbeddingMeta
+  - interface EmbeddingMetaExpectation
+  - _...1 more_
 - `shared\embedding-models.ts`
   - function getConfigForModel: (modelId) => EmbeddingConfig
   - interface EmbeddingConfig
@@ -136,6 +144,7 @@
   - function extractJsonObject: (text) => void
   - function extractJsonFromContent: (content) => any | null
   - function parseSemanticMapperOutput: (rawResponse) => SemanticMapperParseResult
+  - interface SemanticMapperParseResult
 - `shared\provider-config.ts`
   - function canonicalCitationOrder: (activeProviderIds) => string[]
   - function buildCitationSourceOrder: (orderedProviderIds) => Record<number, string>
@@ -151,12 +160,12 @@
   - type ScopeDenominatorMode
 - `shared\text-prep.ts`
   - function structuredTruncate: (text, maxChars) => string
-  - function stripInlineMarkdown: (text) => string
+  - function stripInlineMarkdown: (text, collapseWhitespace) => string
   - function cleanTextForProcessing: (raw) => string
   - function prepareForEmbedding: (kind, text, modelId) => string
   - const TEXT_PREP_VERSION
-  - const EMBEDDING_BUDGET_QUERY
-  - _...4 more_
+  - const EMBEDDING_VERSION
+  - _...5 more_
 - `shared\think-utils.ts`
   - function computeThinkFlag: ({...}, input, inputFlags }) => boolean
   - interface ComputeThinkFlagArgs
@@ -180,12 +189,12 @@
 - `src\clustering\distance.ts` — function cosineSimilarity: (a, b) => number, function cosineSimilarityRaw: (a, b) => number
 - `src\clustering\embeddings.ts`
   - function cleanupPendingEmbeddingsBuffers: () => Promise<void>
+  - function decodeEmbeddingsResultAsync: (result, ids, expectedDims, label) => Promise<Map<string, Float32Array>>
   - function generateEmbeddings: (paragraphs, shadowStatements, config) => Promise<EmbeddingResult>
   - function generateTextEmbeddings: (texts, config) => Promise<TextEmbeddingResult>
   - function generateStatementEmbeddings: (statements, config) => Promise<StatementEmbeddingResult>
   - function getEmbeddingStatus: () => Promise<
-  - interface EmbeddingResult
-  - _...2 more_
+  - _...3 more_
 - `src\concierge-service\concierge-service.ts`
   - function buildConciergePrompt: (userMessage, options?) => string
   - interface ConciergePromptOptions
@@ -250,6 +259,7 @@
 - `src\execution\pipeline\mapping-phase.ts` — function executeMappingPhase: (step, context, stepResults, workflowContexts, options) => void
 - `src\execution\pipeline\recompute-handler.ts` — function handleRecompute: (payload, options) => void
 - `src\execution\pipeline\singularity-phase.ts` — function runSingularityLLM: (step, context, options) => Promise<any>, function executeSingularityPhase: (request, context, stepResults, any>, _resolvedContext, currentUserMessage, options) => void
+- `src\execution\pipeline\step-executor.ts` — class StepExecutor
 - `src\execution\preflight-validator.ts`
   - function getProviderUrl: (providerId) => string
   - function createAuthErrorMessage: (unauthorizedProviders, context) => string | null
@@ -368,10 +378,7 @@
 }) => ScopeDenominatorTable
   - function measureProvenance: (input) => Promise<MeasurePhaseOutput>
   - _...3 more_
-- `src\provenance\semantic-mapper.ts`
-  - function buildSemanticMapperPrompt: (userQuery, responses) => string
-  - function parseSemanticMapperOutput: (rawResponse, _shadowStatements?) => ParseResult
-  - interface ParseResult
+- `src\provenance\semantic-mapper.ts` — function buildSemanticMapperPrompt: (userQuery, responses) => string, type ParseResult
 - `src\provenance\structure.ts`
   - function analyzeGlobalStructure: (input) => any
   - type StructurePhaseOutput
@@ -591,22 +598,22 @@
 - `ui\services\extension-api.ts` — imported by **16** files
 - `ui\config\constants.ts` — imported by **16** files
 - `shared\messaging.ts` — imported by **14** files
-- `src\clustering\distance.ts` — imported by **12** files
-- `src\shadow\shadow-extractor.ts` — imported by **11** files
+- `src\clustering\distance.ts` — imported by **13** files
 - `src\shadow\shadow-paragraph-projector.ts` — imported by **11** files
+- `src\shadow\shadow-extractor.ts` — imported by **10** files
+- `src\errors\retry.ts` — imported by **9** files
+- `shared\text-prep.ts` — imported by **9** files
 - `shared\types\contract.ts` — imported by **9** files
+- `src\shadow\index.ts` — imported by **9** files
 - `src\geometry\types.ts` — imported by **9** files
+- `src\errors\handler.ts` — imported by **8** files
 - `src\geometry\annotate.ts` — imported by **8** files
-- `src\shadow\index.ts` — imported by **8** files
 - `src\providers\auth-manager.js` — imported by **8** files
 - `src\shadow\statement-types.ts` — imported by **8** files
 - `ui\utils\provider-helpers.ts` — imported by **8** files
 - `ui\shared\CopyButton.tsx` — imported by **8** files
-- `shared\text-prep.ts` — imported by **7** files
+- `shared\parsing-utils.ts` — imported by **7** files
 - `shared\types\provider.ts` — imported by **7** files
-- `src\errors\handler.ts` — imported by **7** files
-- `shared\types\corpus-tree.ts` — imported by **6** files
-- `src\concierge-service\editorial-mapper.ts` — imported by **6** files
 
 ## Import Map (who imports what)
 
@@ -614,19 +621,19 @@
 - `ui\services\extension-api.ts` ← `ui\App.tsx`, `ui\chat\ChatInput.tsx`, `ui\hooks\chat\useChat.ts`, `ui\hooks\chat\usePortMessageHandler.ts`, `ui\hooks\chat\useRoundActions.ts` +11 more
 - `ui\config\constants.ts` ← `ui\chat\ChatInput.tsx`, `ui\chat\CouncilOrbs.tsx`, `ui\chat\CouncilOrbsVertical.tsx`, `ui\chat\SingularityOutputView.tsx`, `ui\chat\TurnOutputRouter.tsx` +11 more
 - `shared\messaging.ts` ← `src\execution\io\context-manager.ts`, `src\execution\io\context-resolver.ts`, `src\execution\io\turn-emitter.ts`, `src\execution\pipeline\mapping-phase.ts`, `src\execution\pipeline\recompute-handler.ts` +9 more
-- `src\clustering\distance.ts` ← `src\clustering\corpus-search.ts`, `src\clustering\distance.test.ts`, `src\clustering\index.ts`, `src\geometry\algorithms\gap-regionalization.ts`, `src\geometry\annotate.ts` +7 more
-- `src\shadow\shadow-extractor.ts` ← `shared\corpus-utils.ts`, `src\clustering\embeddings.ts`, `src\execution\utils\geometry-runner.ts`, `src\geometry\annotate.ts`, `src\geometry\engine.ts` +6 more
+- `src\clustering\distance.ts` ← `src\clustering\corpus-search.ts`, `src\clustering\distance.test.ts`, `src\clustering\index.ts`, `src\geometry\algorithms\basin-inversion.ts`, `src\geometry\algorithms\gap-regionalization.ts` +8 more
 - `src\shadow\shadow-paragraph-projector.ts` ← `shared\corpus-utils.ts`, `src\clustering\embeddings.ts`, `src\execution\utils\geometry-runner.ts`, `src\geometry\annotate.ts`, `src\geometry\engine.ts` +6 more
+- `src\shadow\shadow-extractor.ts` ← `shared\corpus-utils.ts`, `src\clustering\embeddings.ts`, `src\execution\utils\geometry-runner.ts`, `src\geometry\annotate.ts`, `src\geometry\engine.ts` +5 more
+- `src\errors\retry.ts` ← `docs\test\retry-orchestrator.test.ts`, `docs\test\retry-policy.test.ts`, `docs\test\retry-policy.test.ts`, `docs\test\retry-policy.test.ts`, `src\errors\handler.ts` +4 more
+- `shared\text-prep.ts` ← `shared\embedding-metadata.ts`, `src\clustering\embeddings.ts`, `src\execution\pipeline\mapping-phase.ts`, `src\execution\pipeline\recompute-handler.ts`, `src\execution\utils\geometry-runner.ts` +4 more
 - `shared\types\contract.ts` ← `shared\types\index.ts`, `shared\types\turns.ts`, `src\execution\io\context-manager.ts`, `src\execution\io\context-resolver.ts`, `src\execution\pipeline\singularity-phase.ts` +4 more
-- `src\geometry\types.ts` ← `src\execution\utils\geometry-runner.ts`, `src\geometry\algorithms\basin-inversion-bayesian.ts`, `src\geometry\annotate.ts`, `src\geometry\engine.ts`, `src\geometry\index.ts` +4 more
-- `src\geometry\annotate.ts` ← `src\execution\deterministic-pipeline.h1.test.ts`, `src\execution\deterministic-pipeline.ts`, `src\execution\deterministic-pipeline.ts`, `src\execution\utils\geometry-runner.ts`, `src\geometry\engine.ts` +3 more
 
 ---
 
 # Test Coverage
 
 > **0%** of routes and models are covered by tests
-> 32 test files found
+> 36 test files found
 
 ---
 

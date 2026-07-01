@@ -3,17 +3,26 @@ import { DEFAULT_THREAD } from '../../../shared/messaging.js';
 import { extractUserMessage } from '../io/context-resolver.js';
 import { runSingularityLLM } from './singularity-phase.js';
 import { buildArtifactForProvider } from '../deterministic-pipeline.js';
+import { buildGeometryAsync } from '../utils/geometry-runner.js';
 import { unpackEmbeddingMap } from '../../persistence/embedding-codec.js';
 import {
   canonicalCitationOrder,
   buildCitationSourceOrder,
 } from '../../../shared/provider-config.js';
 import { extractShadowStatements, projectParagraphs } from '../../shadow/index.js';
+import { parseSemanticMapperOutput } from '../../provenance/semantic-mapper.js';
+import { getConfigForModel } from '../../clustering/config.js';
 import { parseEditorialOutput, buildUnclaimedRuns, buildUnclaimedStatementMeta } from '../../concierge-service/editorial-mapper.js';
 import { buildEvidenceSubstrate } from '../../concierge-service/evidence-substrate.js';
 import { ConciergeService } from '../../concierge-service/concierge-service.js';
 import { cleanupPendingEmbeddingsBuffers } from '../../clustering/embeddings.js';
 import { logInfraError } from '../../errors';
+import {
+  buildEmbeddingMeta,
+  computeEmbeddingSourceHash,
+  validateEmbeddingMeta,
+} from '../../../shared/embedding-metadata.js';
+import { prepareForEmbedding } from '../../../shared/text-prep.js';
 
 /**
  * Handles recompute requests (formerly handleContinueRequest from CognitivePipelineHandler)
@@ -108,103 +117,157 @@ export async function handleRecompute(payload, options) {
       // Phase 2 rebuild (preferred path — uses the ONE code path)
       if (!mappingArtifact && latestMappingText) {
         try {
-          const geoRecord = await sessionManager.loadEmbeddings(aiTurnId);
-          if (geoRecord?.statementEmbeddings && geoRecord?.paragraphEmbeddings && geoRecord?.meta) {
-            const dims = geoRecord.meta.dimensions;
-            const statementEmbeddings = unpackEmbeddingMap(
+          // Canonical provider ordering for deterministic statement IDs
+          const normalizeProvId = (pid) =>
+            String(pid || '')
+              .trim()
+              .toLowerCase();
+
+          const allBatchResps = (priorResponses || [])
+            .filter((r) => r?.responseType === 'batch' && r.providerId && r.text?.trim())
+            .sort(
+              (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
+            );
+
+          // Deduplicate: keep latest per provider
+          const seenBatchProviders = new Map();
+          for (const r of allBatchResps) {
+            const pid = normalizeProvId(r.providerId);
+            if (!seenBatchProviders.has(pid)) seenBatchProviders.set(pid, r);
+          }
+
+          const canonicalOrder = canonicalCitationOrder(Array.from(seenBatchProviders.keys()));
+          const batchSources = canonicalOrder
+            .map((pid, idx) => ({
+              modelIndex: idx + 1,
+              content: String(seenBatchProviders.get(pid)?.text || ''),
+            }))
+            .filter((s) => s.content);
+
+          const modelCount = Math.max(canonicalOrder.length, seenBatchProviders.size, 1);
+          const shadowResult = extractShadowStatements(batchSources);
+          const shadowStatements = shadowResult.statements;
+          const shadowParagraphs = projectParagraphs(shadowResult.statements).paragraphs;
+          const sourceHash = computeEmbeddingSourceHash(shadowStatements.map((s) => s.cleanText));
+
+          let geoRecord = await sessionManager.loadEmbeddings(aiTurnId);
+          const requestedModelId =
+            payload.embeddingModelId || geoRecord?.meta?.embeddingModelId || 'bge-base-en-v1.5';
+          const embeddingConfig = getConfigForModel(requestedModelId);
+          const expectedGeoMeta = buildEmbeddingMeta({
+            embeddingModelId: embeddingConfig.modelId,
+            dimensions: embeddingConfig.embeddingDimensions,
+            sourceHash,
+          });
+
+          let statementEmbeddings = null;
+          let paragraphEmbeddings = null;
+          let queryEmbedding = null;
+          const geoMetaOk =
+            geoRecord?.statementEmbeddings &&
+            geoRecord?.paragraphEmbeddings &&
+            geoRecord?.meta &&
+            validateEmbeddingMeta(geoRecord.meta, expectedGeoMeta).ok;
+
+          if (geoMetaOk) {
+            statementEmbeddings = unpackEmbeddingMap(
               geoRecord.statementEmbeddings,
               geoRecord.meta.statementIndex,
-              dims
+              expectedGeoMeta.dimensions
             );
-            const paragraphEmbeddings = unpackEmbeddingMap(
+            paragraphEmbeddings = unpackEmbeddingMap(
               geoRecord.paragraphEmbeddings,
               geoRecord.meta.paragraphIndex,
-              dims
+              expectedGeoMeta.dimensions
             );
-            const queryEmbedding =
+            queryEmbedding =
               geoRecord?.queryEmbedding && geoRecord.queryEmbedding.byteLength > 0
                 ? new Float32Array(geoRecord.queryEmbedding)
                 : null;
-
-            let claimEmbeddings = null;
-            const mappingProviderId = selectedMappingResponse?.providerId;
-            if (mappingProviderId) {
-              try {
-                const claimEmbeddingsRecord = await sessionManager.loadClaimEmbeddings(aiTurnId, mappingProviderId);
-                if (claimEmbeddingsRecord && claimEmbeddingsRecord.claimEmbeddings && claimEmbeddingsRecord.meta?.claimIndex && claimEmbeddingsRecord.meta?.dimensions) {
-                  claimEmbeddings = unpackEmbeddingMap(
-                    claimEmbeddingsRecord.claimEmbeddings,
-                    claimEmbeddingsRecord.meta.claimIndex,
-                    claimEmbeddingsRecord.meta.dimensions
-                  );
-                }
-              } catch (claimErr) {
-                console.warn('[RecomputeHandler] Failed to load claim embeddings (fallback to regenerate):', claimErr?.message || claimErr);
-              }
-            }
-
-            // Canonical provider ordering for deterministic statement IDs
-            const normalizeProvId = (pid) =>
-              String(pid || '')
-                .trim()
-                .toLowerCase();
-
-            const allBatchResps = (priorResponses || [])
-              .filter((r) => r?.responseType === 'batch' && r.providerId && r.text?.trim())
-              .sort(
-                (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
-              );
-
-            // Deduplicate: keep latest per provider
-            const seenBatchProviders = new Map();
-            for (const r of allBatchResps) {
-              const pid = normalizeProvId(r.providerId);
-              if (!seenBatchProviders.has(pid)) seenBatchProviders.set(pid, r);
-            }
-
-            const canonicalOrder = canonicalCitationOrder(Array.from(seenBatchProviders.keys()));
-            const batchSources = canonicalOrder
-              .map((pid, idx) => ({
-                modelIndex: idx + 1,
-                content: String(seenBatchProviders.get(pid)?.text || ''),
-              }))
-              .filter((s) => s.content);
-
-            const modelCount = Math.max(canonicalOrder.length, seenBatchProviders.size, 1);
-
-            // Extract shadow + tables once; load cell-unit embeddings from cache
-            let shadowStatements = null;
-            let shadowParagraphs = null;
-            try {
-              const shadowResult = extractShadowStatements(batchSources);
-              shadowStatements = shadowResult.statements;
-              shadowParagraphs = projectParagraphs(shadowResult.statements).paragraphs;
-            } catch (shadowErr) {
-              console.warn(
-                '[RecomputeHandler] Shadow extraction failed:',
-                shadowErr?.message || String(shadowErr)
-              );
-            }
-
-            const buildResult = await buildArtifactForProvider({
-              mappingText: latestMappingText,
-              shadowStatements,
-              shadowParagraphs,
+          } else {
+            const diagnostics = { stages: {} };
+            const geometryResult = await buildGeometryAsync(
+              { paragraphs: shadowParagraphs },
+              { statements: shadowStatements },
               batchSources,
-              statementEmbeddings,
-              paragraphEmbeddings,
-              queryEmbedding,
-              geoRecord,
-              claimEmbeddings,
-              citationSourceOrder: buildCitationSourceOrder(canonicalOrder),
-              queryText: originalPrompt,
-              modelCount,
-            });
-            mappingArtifact = buildResult.cognitiveArtifact;
-            console.log(
-              `[RecomputeHandler] Rebuilt artifact via buildArtifactForProvider: ${buildResult.enrichedClaims.length} claims`
+              { originalPrompt },
+              {
+                sessionId: effectiveSessionId,
+                canonicalAiTurnId: aiTurnId,
+                userMessage: originalPrompt,
+              },
+              { sessionManager },
+              diagnostics,
+              () => 0,
+              embeddingConfig
             );
+            statementEmbeddings = geometryResult.statementEmbeddingResult?.embeddings ?? null;
+            paragraphEmbeddings = geometryResult.geometryParagraphEmbeddings ?? null;
+            queryEmbedding = geometryResult.queryEmbedding ?? null;
+            geoRecord = await sessionManager.loadEmbeddings(aiTurnId);
           }
+
+          if (!statementEmbeddings || !paragraphEmbeddings) {
+            throw new Error('Validated or regenerated geometry embeddings unavailable');
+          }
+
+          let claimEmbeddings = null;
+          const mappingProviderId = selectedMappingResponse?.providerId;
+          if (mappingProviderId) {
+            const parseResult = parseSemanticMapperOutput(latestMappingText);
+            const parsedClaims = Array.isArray(parseResult.output?.claims)
+              ? parseResult.output.claims
+              : [];
+            const claimSourceHash = computeEmbeddingSourceHash(
+              parsedClaims.map((c) =>
+                prepareForEmbedding(
+                  'claim',
+                  `${String(c?.label || '')}. ${String(c?.text || '')}`,
+                  embeddingConfig.modelId
+                )
+              )
+            );
+            const expectedClaimMeta = buildEmbeddingMeta({
+              embeddingModelId: embeddingConfig.modelId,
+              dimensions: embeddingConfig.embeddingDimensions,
+              sourceHash: claimSourceHash,
+            });
+            const claimEmbeddingsRecord = await sessionManager.loadClaimEmbeddings(
+              aiTurnId,
+              mappingProviderId
+            );
+            if (
+              claimEmbeddingsRecord?.claimEmbeddings &&
+              claimEmbeddingsRecord?.meta?.claimIndex &&
+              validateEmbeddingMeta(claimEmbeddingsRecord.meta, expectedClaimMeta).ok
+            ) {
+              claimEmbeddings = unpackEmbeddingMap(
+                claimEmbeddingsRecord.claimEmbeddings,
+                claimEmbeddingsRecord.meta.claimIndex,
+                expectedClaimMeta.dimensions
+              );
+            }
+          }
+
+          const buildResult = await buildArtifactForProvider({
+            mappingText: latestMappingText,
+            shadowStatements,
+            shadowParagraphs,
+            batchSources,
+            statementEmbeddings,
+            paragraphEmbeddings,
+            queryEmbedding,
+            geoRecord,
+            claimEmbeddings,
+            citationSourceOrder: buildCitationSourceOrder(canonicalOrder),
+            queryText: originalPrompt,
+            modelCount,
+            embeddingModelId: embeddingConfig.modelId,
+          });
+          mappingArtifact = buildResult.cognitiveArtifact;
+          console.log(
+            `[RecomputeHandler] Rebuilt artifact via buildArtifactForProvider: ${buildResult.enrichedClaims.length} claims`
+          );
         } catch (rebuildErr) {
           console.warn(
             '[RecomputeHandler] buildArtifactForProvider failed (fallback to parse):',

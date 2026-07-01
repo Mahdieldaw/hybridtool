@@ -2,7 +2,7 @@
 
 > **Navigation aid.** Library inventory extracted via AST. Read the source files listed here before modifying exported functions.
 
-**125 library files** across 12 modules
+**127 library files** across 12 modules
 
 ## Ui (37 files)
 
@@ -33,7 +33,7 @@
 - `ui\hooks\providers\useSmartProviderDefaults.ts` — useSmartProviderDefaults
 - _…and 12 more files_
 
-## Execution (16 files)
+## Execution (17 files)
 
 - `src\execution\deterministic-pipeline.ts` — computeDerivedFields, buildSubstrateGraph, assembleMapperArtifact, executeArtifactPipeline, buildArtifactForProvider, computeProbeGeometry
 - `src\execution\io\context-resolver.ts` — aggregateBatchOutputs, findLatestMappingOutput, extractUserMessage, ContextResolver
@@ -47,6 +47,7 @@
 - `src\execution\io\turn-emitter.ts` — TurnEmitter
 - `src\execution\pipeline\mapping-phase.ts` — executeMappingPhase
 - `src\execution\pipeline\recompute-handler.ts` — handleRecompute
+- `src\execution\pipeline\step-executor.ts` — StepExecutor
 - `src\execution\utils\geometry-runner.ts` — buildGeometryAsync
 - `src\execution\utils\llm-runner.ts` — executeGenericSingleStep
 - `src\execution\workflow-compiler.ts` — WorkflowCompiler
@@ -70,17 +71,18 @@
 - `src\providers\grok-adapter.js` — GrokAdapter
 - `src\providers\qwen-adapter.js` — QwenAdapter
 
-## Shared (13 files)
+## Shared (14 files)
 
 - `shared\corpus-utils.ts` — deriveArtifactIndex, buildCorpusTree, buildCorpusIndex, getParagraphsForClaim, getModelsForClaim, getBasinsForClaim, …
 - `shared\types\turns.ts` — isUserTurn, isAiTurn, ProbeResult, ProbeCorpusHit, ProbeSessionResponse, ProbeSession, …
 - `shared\measurement-registry.ts` — assertMeasurementConsumer, collectMeasurementViolation, getCollectedMeasurementViolations, clearCollectedMeasurementViolations, Consumer, MeasurementStatus, …
-- `shared\text-prep.ts` — structuredTruncate, stripInlineMarkdown, cleanTextForProcessing, prepareForEmbedding, TEXT_PREP_VERSION, EMBEDDING_BUDGET_QUERY, …
+- `shared\text-prep.ts` — structuredTruncate, stripInlineMarkdown, cleanTextForProcessing, prepareForEmbedding, TEXT_PREP_VERSION, EMBEDDING_VERSION, …
+- `shared\embedding-metadata.ts` — computeEmbeddingSourceHash, buildEmbeddingMeta, validateEmbeddingMeta, assertEmbeddingMeta, RequiredEmbeddingMeta, EmbeddingMetaExpectation, …
 - `shared\provider-config.ts` — canonicalCitationOrder, buildCitationSourceOrder, selectBestProvider, isProviderAuthorized, ProviderRole, CANONICAL_PROVIDER_ORDER, …
 - `shared\types\provider.ts` — HTOSError, ProviderAuthError, ProviderError, ProviderKey, ProviderErrorType, HTOSErrorCode
 - `shared\citation-utils.ts` — normalizeProviderId, normalizeCitationSourceOrder, resolveProviderId, resolveModelDisplayName, getCitationSourceOrder
 - `shared\embedding-models.ts` — getConfigForModel, EmbeddingConfig, EmbeddingModelEntry, EMBEDDING_MODELS, DEFAULT_CONFIG
-- `shared\parsing-utils.ts` — repairJson, extractJsonObject, extractJsonFromContent, parseSemanticMapperOutput
+- `shared\parsing-utils.ts` — repairJson, extractJsonObject, extractJsonFromContent, parseSemanticMapperOutput, SemanticMapperParseResult
 - `shared\scoped-mass.ts` — scopedShare, getScopeDenominator, ScopeRef, ScopeDenominatorMode
 - `shared\artifact-processor.ts` — ArtifactProcessor, Artifact, ProcessedResponse
 - `shared\think-utils.ts` — computeThinkFlag, ComputeThinkFlagArgs, AI_THINK_FLAG
@@ -116,9 +118,9 @@
 - `src\provenance\structure.ts` — analyzeGlobalStructure, StructurePhaseOutput, computeStructuralAnalysis, runStructurePhase
 - `src\provenance\claim-structural-fingerprint.ts` — computeContestedShareRatio, buildClaimStructuralFingerprints, ClaimStructuralFingerprintInput
 - `src\provenance\engine.ts` — buildProvenancePipeline, ProvenancePipelineInput, ProvenancePipelineOutput
-- `src\provenance\semantic-mapper.ts` — buildSemanticMapperPrompt, parseSemanticMapperOutput, ParseResult
 - `src\provenance\validate.ts` — validateEdgesAndAllegiance, ValidateInput, ValidateOutput
 - `src\provenance\classify.ts` — computeStatementClassification, ClassifyPhaseInput
+- `src\provenance\semantic-mapper.ts` — buildSemanticMapperPrompt, ParseResult
 
 ## Concierge-service (4 files)
 
@@ -150,7 +152,7 @@
 
 ## Clustering (3 files)
 
-- `src\clustering\embeddings.ts` — cleanupPendingEmbeddingsBuffers, generateEmbeddings, generateTextEmbeddings, generateStatementEmbeddings, getEmbeddingStatus, EmbeddingResult, …
+- `src\clustering\embeddings.ts` — cleanupPendingEmbeddingsBuffers, decodeEmbeddingsResultAsync, generateEmbeddings, generateTextEmbeddings, generateStatementEmbeddings, getEmbeddingStatus, …
 - `src\clustering\corpus-search.ts` — searchCorpus, CorpusSearchHit
 - `src\clustering\distance.ts` — cosineSimilarity, cosineSimilarityRaw
 

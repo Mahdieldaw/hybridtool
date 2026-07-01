@@ -2,7 +2,7 @@ import '@testing-library/jest-dom';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-jest.mock('../../constants', () => ({
+jest.mock('../config/constants', () => ({
   LLM_PROVIDERS_CONFIG: [
     { id: 'chatgpt', name: 'ChatGPT' },
     { id: 'claude', name: 'Claude' },
@@ -10,9 +10,13 @@ jest.mock('../../constants', () => ({
   ],
 }));
 
-jest.mock('../MarkdownDisplay', () => ({
+jest.mock('../shared/MarkdownDisplay', () => ({
   __esModule: true,
   default: ({ content }: any) => <div>{String(content || '')}</div>,
+}));
+
+jest.mock('../utils/copy-format-utils', () => ({
+  formatSingularityResponse: jest.fn(() => 'copy text'),
 }));
 
 const SingularityOutputView = require('./SingularityOutputView').default;
